@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/quic-go/quic-go"
 
 	"quixiot/internal/metrics"
@@ -45,6 +46,24 @@ type PubSubSession struct {
 	writeMu         sync.Mutex
 	closeOnce       sync.Once
 	incomingCloseMu sync.Once
+
+	// Per-topic datagram counters, cached so each message does not hash its
+	// labels and lock the CounterVec. Topics per device are few and fixed.
+	datagramsOut sync.Map // topic -> prometheus.Counter
+	datagramsIn  sync.Map // topic -> prometheus.Counter
+}
+
+func (p *PubSubSession) countDatagram(cache *sync.Map, direction, topic string) {
+	if p.metrics == nil {
+		return
+	}
+	if c, ok := cache.Load(topic); ok {
+		c.(prometheus.Counter).Inc()
+		return
+	}
+	c := p.metrics.Datagrams.WithLabelValues(direction, topic)
+	cache.Store(topic, c)
+	c.Inc()
 }
 
 func (c *Client) ConnectPubSub(ctx context.Context, clientID string) (*PubSubSession, error) {
@@ -107,9 +126,7 @@ func (p *PubSubSession) PublishDatagram(topic string, payload []byte) error {
 	if err := p.session.SendDatagram(data); err != nil {
 		return fmt.Errorf("client: send datagram: %w", err)
 	}
-	if p.metrics != nil {
-		p.metrics.Datagrams.WithLabelValues("out", topic).Inc()
-	}
+	p.countDatagram(&p.datagramsOut, "out", topic)
 	return nil
 }
 
@@ -211,8 +228,8 @@ func (p *PubSubSession) deliver(frame wire.Frame, surface Surface) {
 		Payload: frame.Payload,
 		Surface: surface,
 	}
-	if p.metrics != nil && surface == SurfaceDatagram {
-		p.metrics.Datagrams.WithLabelValues("in", frame.Topic).Inc()
+	if surface == SurfaceDatagram {
+		p.countDatagram(&p.datagramsIn, "in", frame.Topic)
 	}
 	select {
 	case p.incoming <- msg:
