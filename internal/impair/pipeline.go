@@ -1,7 +1,6 @@
 package impair
 
 import (
-	"container/heap"
 	"fmt"
 	"math/rand"
 	"time"
@@ -184,8 +183,7 @@ func (p *Pipeline) ReleaseReady(now time.Time) [][]byte {
 		if next.releaseAt.After(now) {
 			break
 		}
-		item := heap.Pop(&p.queue).(scheduledPacket)
-		ready = append(ready, item.data)
+		ready = append(ready, p.queue.pop().data)
 	}
 	return ready
 }
@@ -239,7 +237,7 @@ func (p *Pipeline) schedule(now time.Time, data []byte) {
 		p.hooks.OnDelay(releaseAt.Sub(now))
 	}
 
-	heap.Push(&p.queue, scheduledPacket{
+	p.queue.push(scheduledPacket{
 		data:      data,
 		releaseAt: releaseAt,
 		seq:       p.nextSeq,
@@ -277,29 +275,51 @@ func transmitDuration(size int, bytesPerSecond int64) time.Duration {
 	return time.Duration(rounded)
 }
 
-func (h packetHeap) Len() int {
-	return len(h)
-}
-
-func (h packetHeap) Less(i, j int) bool {
+// packetHeap is a binary min-heap ordered by (releaseAt, seq). It is typed
+// rather than built on container/heap so that push/pop do not box every
+// scheduledPacket into an interface (one heap allocation per packet).
+func (h packetHeap) less(i, j int) bool {
 	if h[i].releaseAt.Equal(h[j].releaseAt) {
 		return h[i].seq < h[j].seq
 	}
 	return h[i].releaseAt.Before(h[j].releaseAt)
 }
 
-func (h packetHeap) Swap(i, j int) {
-	h[i], h[j] = h[j], h[i]
+func (h *packetHeap) push(item scheduledPacket) {
+	*h = append(*h, item)
+	q := *h
+	for i := len(q) - 1; i > 0; {
+		parent := (i - 1) / 2
+		if !q.less(i, parent) {
+			break
+		}
+		q[i], q[parent] = q[parent], q[i]
+		i = parent
+	}
 }
 
-func (h *packetHeap) Push(x any) {
-	*h = append(*h, x.(scheduledPacket))
-}
-
-func (h *packetHeap) Pop() any {
-	old := *h
-	last := len(old) - 1
-	item := old[last]
-	*h = old[:last]
-	return item
+func (h *packetHeap) pop() scheduledPacket {
+	q := *h
+	last := len(q) - 1
+	top := q[0]
+	q[0] = q[last]
+	q[last] = scheduledPacket{} // drop the reference so the buffer can be collected
+	q = q[:last]
+	for i := 0; ; {
+		left := 2*i + 1
+		if left >= len(q) {
+			break
+		}
+		child := left
+		if right := left + 1; right < len(q) && q.less(right, left) {
+			child = right
+		}
+		if !q.less(child, i) {
+			break
+		}
+		q[i], q[child] = q[child], q[i]
+		i = child
+	}
+	*h = q
+	return top
 }
