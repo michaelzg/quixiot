@@ -5,7 +5,9 @@ import (
 	"io"
 	"log/slog"
 	"sync"
+	"syscall"
 	"testing"
+	"time"
 
 	"quixiot/internal/metrics"
 	"quixiot/internal/wire"
@@ -32,17 +34,22 @@ func benchmarkPublish(b *testing.B, subscribers int, withMetrics bool) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for range s.outDatagram {
+			// Mirror datagramWriter: turn each queued item into wire bytes.
+			for item := range s.outDatagram {
+				_ = datagramBytes(item)
 			}
 		}()
 	}
 	frame := wire.Frame{Kind: wire.KindPub, Topic: "fleet/telemetry", Payload: make([]byte, 128)}
 	b.ReportAllocs()
+	cpuStart := processCPU()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		br.Publish(frame, SurfaceDatagram)
 	}
 	b.StopTimer()
+	// Publisher plus all subscriber writer goroutines.
+	b.ReportMetric(float64(processCPU()-cpuStart)/float64(b.N), "cpu-ns/op")
 	for _, s := range sessions {
 		close(s.outDatagram)
 	}
@@ -95,4 +102,16 @@ func BenchmarkPublishParallel(b *testing.B) {
 		close(s.outDatagram)
 	}
 	wg.Wait()
+}
+
+// datagramBytes is what datagramWriter does to a queued item before sending.
+func datagramBytes(frame wire.Frame) []byte {
+	data, _ := wire.Encode(frame)
+	return data
+}
+
+func processCPU() time.Duration {
+	var ru syscall.Rusage
+	_ = syscall.Getrusage(syscall.RUSAGE_SELF, &ru)
+	return time.Duration(ru.Utime.Nano() + ru.Stime.Nano())
 }
