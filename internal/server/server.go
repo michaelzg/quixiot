@@ -263,22 +263,24 @@ func quicConfig() *quic.Config {
 }
 
 func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
-	reqLog := s.requestLogger(r)
 	resp := stateResponse{
 		Version:      s.version,
 		StartedAt:    s.startedAt,
 		UptimeMillis: time.Since(s.startedAt).Milliseconds(),
 	}
 	if err := writeJSON(w, http.StatusOK, resp); err != nil {
-		reqLog.Error("write state response", "error", err)
+		s.requestLogger(r).Error("write state response", "error", err)
 		return
 	}
-	reqLog.Debug("served state", "uptime_millis", resp.UptimeMillis)
+	// Build the request-scoped logger only when the record will be emitted:
+	// logger.With clones the handler and boxes four attributes per call.
+	if s.logger.Enabled(r.Context(), slog.LevelDebug) {
+		s.requestLogger(r).Debug("served state", "uptime_millis", resp.UptimeMillis)
+	}
 }
 
 func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	clientID := r.PathValue("clientID")
-	reqLog := s.requestLogger(r).With("client_id", clientID)
 	resp := configResponse{
 		ClientID:            clientID,
 		DesiredRole:         "poller",
@@ -287,10 +289,12 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		CommandTopic:        fmt.Sprintf("clients/%s/commands", clientID),
 	}
 	if err := writeJSON(w, http.StatusOK, resp); err != nil {
-		reqLog.Error("write config response", "error", err)
+		s.requestLogger(r).Error("write config response", "error", err, "client_id", clientID)
 		return
 	}
-	reqLog.Debug("served config")
+	if s.logger.Enabled(r.Context(), slog.LevelDebug) {
+		s.requestLogger(r).Debug("served config", "client_id", clientID)
+	}
 }
 
 func (s *Server) handlePubSub(w http.ResponseWriter, r *http.Request) {
