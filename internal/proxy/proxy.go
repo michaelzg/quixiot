@@ -25,6 +25,11 @@ const (
 	sweepInterval  = time.Minute
 	maxPacketSize  = 64 * 1024
 	queueDepth     = 256
+
+	// pooledBufSize covers a full-size QUIC packet on a 1500-byte MTU path
+	// with headroom; larger datagrams fall back to an exact allocation.
+	pooledBufSize   = 2048
+	bufFreeListSize = 1024
 )
 
 var errSessionQueueFull = errors.New("proxy: session ingress queue full")
@@ -52,6 +57,11 @@ type Proxy struct {
 	// label hash plus a lock inside the vec.
 	toServerStats directionStats
 	toClientStats directionStats
+
+	// bufs is a free list of packet buffers for the impaired path. A buffered
+	// channel is used instead of sync.Pool because putting a []byte into a
+	// sync.Pool allocates its slice header.
+	bufs chan []byte
 
 	sessionsMu sync.Mutex
 	sessions   map[netip.AddrPort]*session
@@ -148,6 +158,7 @@ func New(opts Options) (*Proxy, error) {
 		metrics:       opts.Metrics,
 		toServerStats: newDirectionStats(opts.Metrics, "to_server"),
 		toClientStats: newDirectionStats(opts.Metrics, "to_client"),
+		bufs:          make(chan []byte, bufFreeListSize),
 		sessions:      make(map[netip.AddrPort]*session),
 		closed:        make(chan struct{}),
 	}, nil
@@ -194,7 +205,7 @@ func (p *Proxy) Serve(ctx context.Context) error {
 			sess.writeUpstream(buf[:n])
 			continue
 		}
-		if err := sess.enqueueIncoming(copyPacket(buf[:n])); err != nil {
+		if err := sess.enqueueIncoming(p.copyPacket(buf[:n])); err != nil {
 			if p.isClosed() {
 				return nil
 			}
@@ -400,7 +411,7 @@ func (s *session) returnReadLoop() {
 		select {
 		case <-s.done:
 			return
-		case s.toClient <- packet{data: copyPacket(buf[:n])}:
+		case s.toClient <- packet{data: s.owner.copyPacket(buf[:n])}:
 		}
 	}
 }
@@ -444,7 +455,7 @@ func (s *session) applyLoop(input <-chan packet, pipeline *impair.Pipeline, writ
 
 func (s *session) flushReady(pipeline *impair.Pipeline, ready *[][]byte, write func([]byte) error, logMessage string) bool {
 	*ready = pipeline.AppendReady((*ready)[:0], time.Now())
-	for _, data := range *ready {
+	for i, data := range *ready {
 		if err := write(data); err != nil {
 			if !errors.Is(err, net.ErrClosed) {
 				s.logger.Warn(logMessage, "error", err)
@@ -453,6 +464,8 @@ func (s *session) flushReady(pipeline *impair.Pipeline, ready *[][]byte, write f
 			return false
 		}
 		s.touch()
+		s.owner.recyclePacket(data)
+		(*ready)[i] = nil
 	}
 	return true
 }
@@ -537,10 +550,33 @@ func clientKey(addr netip.AddrPort) netip.AddrPort {
 	return netip.AddrPortFrom(addr.Addr().Unmap(), addr.Port())
 }
 
-func copyPacket(src []byte) []byte {
+// copyPacket copies a datagram out of a read buffer, reusing a recycled
+// buffer when one is available.
+func (p *Proxy) copyPacket(src []byte) []byte {
+	if len(src) <= pooledBufSize {
+		select {
+		case buf := <-p.bufs:
+			return append(buf[:0], src...)
+		default:
+			buf := make([]byte, len(src), pooledBufSize)
+			copy(buf, src)
+			return buf
+		}
+	}
 	dst := make([]byte, len(src))
 	copy(dst, src)
 	return dst
+}
+
+// recyclePacket returns a written packet's buffer to the free list.
+func (p *Proxy) recyclePacket(buf []byte) {
+	if cap(buf) != pooledBufSize {
+		return
+	}
+	select {
+	case p.bufs <- buf:
+	default:
+	}
 }
 
 func pickDialUDP(fn func(network string, laddr, raddr *net.UDPAddr) (*net.UDPConn, error)) func(network string, laddr, raddr *net.UDPAddr) (*net.UDPConn, error) {

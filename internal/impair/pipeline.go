@@ -148,6 +148,8 @@ func (p *Pipeline) timeAt(offset int64) time.Time {
 	return p.epoch.Add(time.Duration(offset))
 }
 
+// Enqueue takes ownership of data. Each slice later returned by AppendReady
+// or ReleaseReady is distinct, so the caller may reuse it once written.
 func (p *Pipeline) Enqueue(now time.Time, data []byte) {
 	if p == nil {
 		return
@@ -161,15 +163,16 @@ func (p *Pipeline) Enqueue(now time.Time, data []byte) {
 		return
 	}
 
-	copies := 1
-	if p.roll(p.cfg.DuplicateProbability) {
-		copies++
+	duplicate := p.roll(p.cfg.DuplicateProbability)
+	p.enqueueCopy(nowOff, data)
+	if duplicate {
 		if p.hooks.OnDuplicate != nil {
 			p.hooks.OnDuplicate()
 		}
-	}
-	for range copies {
-		p.enqueueCopy(nowOff, data)
+		// The duplicate gets its own buffer so that every slice released by
+		// the pipeline has exactly one owner, which lets callers recycle
+		// buffers after writing them.
+		p.enqueueCopy(nowOff, append([]byte(nil), data...))
 	}
 }
 
