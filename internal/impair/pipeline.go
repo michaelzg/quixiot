@@ -30,7 +30,8 @@ type Pipeline struct {
 	rng            *rand.Rand
 	hooks          Hooks
 	queue          packetHeap
-	held           *heldPacket
+	held           heldPacket
+	hasHeld        bool
 	nextSeq        uint64
 	bandwidthReady time.Time
 }
@@ -143,12 +144,10 @@ func (p *Pipeline) Enqueue(now time.Time, data []byte) {
 }
 
 func (p *Pipeline) Flush(now time.Time) {
-	if p == nil || p.held == nil {
+	if p == nil || !p.hasHeld {
 		return
 	}
-	held := p.held
-	p.held = nil
-	p.schedule(now, held.data)
+	p.schedule(now, p.takeHeld().data)
 }
 
 func (p *Pipeline) NextWake() (time.Time, bool) {
@@ -156,7 +155,7 @@ func (p *Pipeline) NextWake() (time.Time, bool) {
 		return time.Time{}, false
 	}
 	var next time.Time
-	if p.held != nil {
+	if p.hasHeld {
 		next = p.held.releaseAt
 	}
 	if len(p.queue) > 0 {
@@ -196,33 +195,40 @@ func (p *Pipeline) AppendReady(dst [][]byte, now time.Time) [][]byte {
 }
 
 func (p *Pipeline) enqueueCopy(now time.Time, data []byte) {
-	if p.held == nil && p.roll(p.cfg.ReorderProbability) {
+	if !p.hasHeld && p.roll(p.cfg.ReorderProbability) {
 		if p.hooks.OnReorder != nil {
 			p.hooks.OnReorder()
 		}
-		p.held = &heldPacket{
+		p.held = heldPacket{
 			data:      data,
 			releaseAt: now.Add(p.reorderHold()),
 		}
+		p.hasHeld = true
 		return
 	}
-	if p.held != nil {
+	if p.hasHeld {
 		p.schedule(now, data)
-		held := p.held
-		p.held = nil
-		p.schedule(now, held.data)
+		p.schedule(now, p.takeHeld().data)
 		return
 	}
 	p.schedule(now, data)
 }
 
 func (p *Pipeline) flushExpiredHeld(now time.Time) {
-	if p.held == nil || p.held.releaseAt.After(now) {
+	if !p.hasHeld || p.held.releaseAt.After(now) {
 		return
 	}
-	held := p.held
-	p.held = nil
+	held := p.takeHeld()
 	p.schedule(held.releaseAt, held.data)
+}
+
+// takeHeld returns the held packet and clears the slot. The packet is stored
+// inline (not behind a pointer) so a reorder does not cost an allocation.
+func (p *Pipeline) takeHeld() heldPacket {
+	held := p.held
+	p.held = heldPacket{}
+	p.hasHeld = false
+	return held
 }
 
 func (p *Pipeline) schedule(now time.Time, data []byte) {
