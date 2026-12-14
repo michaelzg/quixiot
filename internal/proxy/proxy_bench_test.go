@@ -115,6 +115,13 @@ func BenchmarkProxyEchoPassthroughPingPong(b *testing.B) {
 	benchmarkProxyEcho(b, impair.PassthroughProfile(), 1)
 }
 
+// BenchmarkProxyEchoImpaired runs every packet through the impairment
+// pipeline (100us latency each way, no loss) so the scheduled path is timed.
+func BenchmarkProxyEchoImpaired(b *testing.B) {
+	dir := impair.DirectionConfig{Latency: 100 * time.Microsecond}
+	benchmarkProxyEcho(b, impair.Profile{Name: "bench", ToServer: dir, ToClient: dir}, 32)
+}
+
 func BenchmarkSessionSeed(b *testing.B) {
 	key := netip.MustParseAddrPort("127.0.0.1:54321")
 	b.ReportAllocs()
