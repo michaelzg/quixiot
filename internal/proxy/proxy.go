@@ -582,9 +582,13 @@ func pickDialUDP(fn func(network string, laddr, raddr *net.UDPAddr) (*net.UDPCon
 	return net.DialUDP
 }
 
+// sessionSeed derives a per-session, per-direction RNG seed: FNV-1a over
+// key.String(), a zero byte and direction, XORed with the profile seed. The
+// key is formatted into a stack buffer so no string is allocated.
 func sessionSeed(base int64, key netip.AddrPort, direction string) int64 {
+	var buf [64]byte // longest form: [ipv6%zone]:65535; AppendTo grows if needed
 	hasher := fnv.New64a()
-	_, _ = hasher.Write([]byte(key.String()))
+	_, _ = hasher.Write(key.AppendTo(buf[:0]))
 	_, _ = hasher.Write([]byte{0})
 	_, _ = hasher.Write([]byte(direction))
 	return int64(hasher.Sum64() ^ uint64(base))
