@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"strconv"
 	"testing"
 	"time"
 )
@@ -72,8 +71,5 @@ func TestStateJSONMatchesEncodingJSON(t *testing.T) {
 	want := encodeLikeBefore(t, stateResponse{Version: s.version, StartedAt: started, UptimeMillis: got.UptimeMillis})
 	if rec.Body.String() != want {
 		t.Fatalf("\n got %s\nwant %s", rec.Body.String(), want)
-	}
-	if rec.Header().Get("Content-Length") != strconv.Itoa(len(want)) {
-		t.Fatalf("content-length %q for %d-byte body", rec.Header().Get("Content-Length"), len(want))
 	}
 }

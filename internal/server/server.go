@@ -316,7 +316,8 @@ func (s *Server) renderStatePrefix() {
 
 func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	clientID := r.PathValue("clientID")
-	if err := writeJSONBytes(w, http.StatusOK, appendConfigJSON(nil, clientID)); err != nil {
+	body := appendConfigJSON(make([]byte, 0, 160+3*len(clientID)), clientID)
+	if err := writeJSONBytes(w, http.StatusOK, body); err != nil {
 		s.requestLogger(r).Error("write config response", "error", err, "client_id", clientID)
 		return
 	}
@@ -493,12 +494,9 @@ func (s *Server) requestLogger(r *http.Request) *slog.Logger {
 	return logging.RequestAttrs(s.logger, r.Method, r.URL.Path, r.RemoteAddr, reqID)
 }
 
-// writeJSONBytes writes a pre-rendered JSON body with an explicit
-// Content-Length in a single Write.
+// writeJSONBytes writes a pre-rendered JSON body in a single Write.
 func writeJSONBytes(w http.ResponseWriter, status int, body []byte) error {
-	h := w.Header()
-	h.Set("Content-Type", "application/json")
-	h.Set("Content-Length", strconv.Itoa(len(body)))
+	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if _, err := w.Write(body); err != nil {
 		return fmt.Errorf("server: write JSON: %w", err)
