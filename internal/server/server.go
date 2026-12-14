@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -73,6 +74,11 @@ type Server struct {
 	httpDurations sync.Map // httpRouteKey -> prometheus.Observer
 	h3BytesIn     prometheus.Counter
 	h3BytesOut    prometheus.Counter
+
+	// stateBodyPrefix is the constant part of every /state response,
+	// rendered once with encoding/json so escaping matches exactly.
+	stateBodyOnce   sync.Once
+	stateBodyPrefix []byte
 }
 
 type httpRouteKey struct {
@@ -280,38 +286,83 @@ func quicConfig() *quic.Config {
 }
 
 func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
-	resp := stateResponse{
-		Version:      s.version,
-		StartedAt:    s.startedAt,
-		UptimeMillis: time.Since(s.startedAt).Milliseconds(),
-	}
-	if err := writeJSON(w, http.StatusOK, resp); err != nil {
+	uptime := time.Since(s.startedAt).Milliseconds()
+	s.stateBodyOnce.Do(s.renderStatePrefix)
+	body := make([]byte, 0, len(s.stateBodyPrefix)+24)
+	body = append(body, s.stateBodyPrefix...)
+	body = strconv.AppendInt(body, uptime, 10)
+	body = append(body, "}\n"...)
+	if err := writeJSONBytes(w, http.StatusOK, body); err != nil {
 		s.requestLogger(r).Error("write state response", "error", err)
 		return
 	}
 	// Build the request-scoped logger only when the record will be emitted:
 	// logger.With clones the handler and boxes four attributes per call.
 	if s.logger.Enabled(r.Context(), slog.LevelDebug) {
-		s.requestLogger(r).Debug("served state", "uptime_millis", resp.UptimeMillis)
+		s.requestLogger(r).Debug("served state", "uptime_millis", uptime)
 	}
+}
+
+// renderStatePrefix renders stateResponse up to the uptime value, which is
+// the only field that changes between requests.
+func (s *Server) renderStatePrefix() {
+	full, err := json.Marshal(stateResponse{Version: s.version, StartedAt: s.startedAt})
+	if err != nil {
+		panic(fmt.Sprintf("server: render state prefix: %v", err)) // only time/string fields
+	}
+	const tail = `0}`
+	s.stateBodyPrefix = full[:len(full)-len(tail)]
 }
 
 func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	clientID := r.PathValue("clientID")
-	resp := configResponse{
-		ClientID:            clientID,
-		DesiredRole:         "poller",
-		PollIntervalSeconds: defaultPollIntervalSeconds,
-		TelemetryTopic:      fmt.Sprintf("clients/%s/telemetry", clientID),
-		CommandTopic:        fmt.Sprintf("clients/%s/commands", clientID),
-	}
-	if err := writeJSON(w, http.StatusOK, resp); err != nil {
+	if err := writeJSONBytes(w, http.StatusOK, appendConfigJSON(nil, clientID)); err != nil {
 		s.requestLogger(r).Error("write config response", "error", err, "client_id", clientID)
 		return
 	}
 	if s.logger.Enabled(r.Context(), slog.LevelDebug) {
 		s.requestLogger(r).Debug("served config", "client_id", clientID)
 	}
+}
+
+// appendConfigJSON renders the /config body. IDs made only of characters
+// that encoding/json emits verbatim are spliced in directly; anything else
+// falls back to encoding/json so escaping is always identical.
+func appendConfigJSON(dst []byte, clientID string) []byte {
+	if !jsonVerbatim(clientID) {
+		var buf bytes.Buffer
+		_ = json.NewEncoder(&buf).Encode(configResponse{
+			ClientID:            clientID,
+			DesiredRole:         "poller",
+			PollIntervalSeconds: defaultPollIntervalSeconds,
+			TelemetryTopic:      "clients/" + clientID + "/telemetry",
+			CommandTopic:        "clients/" + clientID + "/commands",
+		})
+		return append(dst, buf.Bytes()...)
+	}
+	dst = append(dst, `{"client_id":"`...)
+	dst = append(dst, clientID...)
+	dst = append(dst, `","desired_role":"poller","poll_interval_seconds":`...)
+	dst = strconv.AppendInt(dst, defaultPollIntervalSeconds, 10)
+	dst = append(dst, `,"telemetry_topic":"clients/`...)
+	dst = append(dst, clientID...)
+	dst = append(dst, `/telemetry","command_topic":"clients/`...)
+	dst = append(dst, clientID...)
+	dst = append(dst, "/commands\"}\n"...)
+	return dst
+}
+
+// jsonVerbatim reports whether encoding/json would copy s into a string
+// literal unchanged (printable ASCII other than quote, backslash and the
+// HTML-escaped <, >, &).
+func jsonVerbatim(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c >= 0x7f || c == '"' || c == '\\' || c == '<' || c == '>' || c == '&' {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) handlePubSub(w http.ResponseWriter, r *http.Request) {
@@ -442,11 +493,15 @@ func (s *Server) requestLogger(r *http.Request) *slog.Logger {
 	return logging.RequestAttrs(s.logger, r.Method, r.URL.Path, r.RemoteAddr, reqID)
 }
 
-func writeJSON(w http.ResponseWriter, status int, v any) error {
-	w.Header().Set("Content-Type", "application/json")
+// writeJSONBytes writes a pre-rendered JSON body with an explicit
+// Content-Length in a single Write.
+func writeJSONBytes(w http.ResponseWriter, status int, body []byte) error {
+	h := w.Header()
+	h.Set("Content-Type", "application/json")
+	h.Set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(status)
-	if err := json.NewEncoder(w).Encode(v); err != nil {
-		return fmt.Errorf("server: encode JSON: %w", err)
+	if _, err := w.Write(body); err != nil {
+		return fmt.Errorf("server: write JSON: %w", err)
 	}
 	return nil
 }
