@@ -124,3 +124,41 @@ func TestHandlerRejectsUploadLargerThanStorageCap(t *testing.T) {
 		t.Fatalf("oversized upload should not be stored: %v", err)
 	}
 }
+
+func TestHandlerWithUsagePrunesOnceTrackedTotalExceedsCap(t *testing.T) {
+	dir := t.TempDir()
+	h := upload.Handler{
+		Dir:             dir,
+		Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
+		MaxStorageBytes: 12,
+		Usage:           &upload.Usage{},
+	}
+	put := func(name, body string, age time.Duration) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/files/"+name, bytes.NewReader([]byte(body)))
+		req.SetPathValue("name", name)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: status %d body=%s", name, rec.Code, rec.Body.String())
+		}
+		ts := time.Now().Add(-age)
+		if err := os.Chtimes(filepath.Join(dir, name), ts, ts); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	put("a.bin", "aaaaa", 3*time.Hour) // first upload measures the dir: 5
+	put("b.bin", "bbbbb", 2*time.Hour) // tracked: 10, under cap, no scan
+	put("b.bin", "bbbbb", 2*time.Hour) // overwrite: delta 0, still 10
+	put("c.bin", "ccccc", time.Hour)   // tracked 15 > 12: scan, prune oldest
+
+	if _, err := os.Stat(filepath.Join(dir, "a.bin")); !os.IsNotExist(err) {
+		t.Fatalf("a.bin should be pruned: %v", err)
+	}
+	for _, name := range []string{"b.bin", "c.bin"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Fatalf("%s should remain: %v", name, err)
+		}
+	}
+}

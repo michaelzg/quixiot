@@ -166,6 +166,7 @@ func New(opts Options) (*Server, error) {
 		Dir:             uploadDir,
 		Logger:          log,
 		MaxStorageBytes: uploadMaxBytes,
+		Usage:           &upload.Usage{},
 		OnStored: func(resp upload.Response) {
 			if s.metrics == nil {
 				return

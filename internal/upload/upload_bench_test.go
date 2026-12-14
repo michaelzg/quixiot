@@ -23,6 +23,7 @@ func benchmarkUpload(b *testing.B, size int, existingFiles int) {
 		Dir:             dir,
 		Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
 		MaxStorageBytes: 1 << 40,
+		Usage:           &Usage{},
 	}
 	mux := http.NewServeMux()
 	mux.Handle("POST /files/{name}", h)

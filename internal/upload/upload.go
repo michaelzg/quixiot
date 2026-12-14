@@ -23,6 +23,44 @@ type Handler struct {
 	Logger          *slog.Logger
 	MaxStorageBytes int64
 	OnStored        func(Response)
+	// Usage, when set, tracks the bytes stored in Dir across requests so the
+	// storage cap can be enforced without listing and stat-ing every file on
+	// every upload. Nil keeps the scan-per-upload behaviour.
+	Usage *Usage
+}
+
+// rescanEvery bounds drift in Usage's running total (from concurrent
+// overwrites of one name, or files changed outside the handler): every
+// rescanEvery-th upload re-measures the directory even when under the cap.
+const rescanEvery = 64
+
+// Usage is a running estimate of the bytes stored in an upload directory.
+// The zero value is ready to use; the first upload measures the directory.
+type Usage struct {
+	mu        sync.Mutex
+	bytes     int64
+	known     bool
+	sinceScan int
+}
+
+// account adds delta bytes and reports whether the directory must be
+// re-measured and pruned. It must be followed by settle when it returns true.
+func (u *Usage) account(delta, maxBytes int64) (scan bool) {
+	u.mu.Lock()
+	if u.known && u.sinceScan < rescanEvery && u.bytes+delta <= maxBytes {
+		u.bytes += delta
+		u.sinceScan++
+		u.mu.Unlock()
+		return false
+	}
+	return true // u.mu stays held until settle
+}
+
+// settle records a fresh measurement and releases the lock taken by
+// account. Holding it across the prune also keeps prunes from racing.
+func (u *Usage) settle(measured int64, ok bool) {
+	u.bytes, u.known, u.sinceScan = measured, ok, 0
+	u.mu.Unlock()
 }
 
 type Response struct {
@@ -91,14 +129,23 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("close temp file: %v", err), http.StatusInternalServerError)
 		return
 	}
+	var replaced int64
+	if h.Usage != nil {
+		if info, err := os.Lstat(target); err == nil && info.Mode().IsRegular() {
+			replaced = info.Size()
+		}
+	}
 	if err := os.Rename(tmpPath, target); err != nil {
 		http.Error(w, fmt.Sprintf("persist upload: %v", err), http.StatusInternalServerError)
 		return
 	}
 	cleanupTemp = false
 
-	if h.MaxStorageBytes > 0 {
+	if h.MaxStorageBytes > 0 && (h.Usage == nil || h.Usage.account(written-replaced, h.MaxStorageBytes)) {
 		pruned, err := PruneDir(h.Dir, h.MaxStorageBytes, target)
+		if h.Usage != nil {
+			h.Usage.settle(pruned.RemainingBytes, err == nil)
+		}
 		if err != nil {
 			http.Error(w, fmt.Sprintf("prune upload storage: %v", err), http.StatusInternalServerError)
 			return
