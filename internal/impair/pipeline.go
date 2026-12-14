@@ -172,12 +172,19 @@ func (p *Pipeline) NextWake() (time.Time, bool) {
 }
 
 func (p *Pipeline) ReleaseReady(now time.Time) [][]byte {
+	return p.AppendReady(nil, now)
+}
+
+// AppendReady appends every packet whose release time has passed to dst and
+// returns the extended slice. Callers on a hot path pass a reused dst[:0] so
+// draining the pipeline does not allocate a fresh slice per call.
+func (p *Pipeline) AppendReady(dst [][]byte, now time.Time) [][]byte {
 	if p == nil {
-		return nil
+		return dst
 	}
 	p.flushExpiredHeld(now)
 
-	var ready [][]byte
+	ready := dst
 	for len(p.queue) > 0 {
 		next := p.queue[0]
 		if next.releaseAt.After(now) {

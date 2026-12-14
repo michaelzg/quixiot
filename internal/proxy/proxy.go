@@ -369,8 +369,9 @@ func (s *session) applyLoop(input <-chan packet, pipeline *impair.Pipeline, writ
 	defer timer.Stop()
 
 	timerCh := (<-chan time.Time)(nil)
+	var ready [][]byte
 	for {
-		if !s.flushReady(pipeline, write, logMessage) {
+		if !s.flushReady(pipeline, &ready, write, logMessage) {
 			return
 		}
 		timerCh = resetTimer(timer, timerCh, pipeline)
@@ -378,7 +379,7 @@ func (s *session) applyLoop(input <-chan packet, pipeline *impair.Pipeline, writ
 		select {
 		case <-s.done:
 			pipeline.Flush(time.Now())
-			_ = s.flushReady(pipeline, write, logMessage)
+			_ = s.flushReady(pipeline, &ready, write, logMessage)
 			return
 		case pkt := <-input:
 			pipeline.Enqueue(time.Now(), pkt.data)
@@ -387,8 +388,9 @@ func (s *session) applyLoop(input <-chan packet, pipeline *impair.Pipeline, writ
 	}
 }
 
-func (s *session) flushReady(pipeline *impair.Pipeline, write func([]byte) error, logMessage string) bool {
-	for _, data := range pipeline.ReleaseReady(time.Now()) {
+func (s *session) flushReady(pipeline *impair.Pipeline, ready *[][]byte, write func([]byte) error, logMessage string) bool {
+	*ready = pipeline.AppendReady((*ready)[:0], time.Now())
+	for _, data := range *ready {
 		if err := write(data); err != nil {
 			if !errors.Is(err, net.ErrClosed) {
 				s.logger.Warn(logMessage, "error", err)

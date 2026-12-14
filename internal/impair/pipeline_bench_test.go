@@ -24,6 +24,7 @@ func benchmarkPipeline(b *testing.B, cfg DirectionConfig, hooks Hooks) {
 	}
 	pkt := make([]byte, 1200)
 	now := time.Unix(0, 0)
+	var ready [][]byte
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -31,8 +32,7 @@ func benchmarkPipeline(b *testing.B, cfg DirectionConfig, hooks Hooks) {
 		// so the queue holds a realistic backlog rather than growing forever.
 		now = now.Add(100 * time.Microsecond)
 		p.Enqueue(now, pkt)
-		for range p.ReleaseReady(now) {
-		}
+		ready = p.AppendReady(ready[:0], now)
 	}
 }
 
