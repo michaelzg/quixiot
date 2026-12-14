@@ -102,6 +102,11 @@ type session struct {
 	toServerPipeline *impair.Pipeline
 	toClientPipeline *impair.Pipeline
 
+	// directTo* are set for unimpaired directions: the reading goroutine
+	// writes each datagram itself instead of queueing it for an apply loop.
+	directToServer bool
+	directToClient bool
+
 	lastSeen  atomic.Int64
 	closeOnce sync.Once
 	done      chan struct{}
@@ -182,6 +187,13 @@ func (p *Proxy) Serve(ctx context.Context) error {
 			continue
 		}
 		p.toServerStats.observe(n)
+		if sess.directToServer {
+			// Unimpaired: write upstream from this goroutine. No copy, no
+			// channel hop, no wakeup of a second goroutine.
+			sess.touch()
+			sess.writeUpstream(buf[:n])
+			continue
+		}
 		if err := sess.enqueueIncoming(copyPacket(buf[:n])); err != nil {
 			if p.isClosed() {
 				return nil
@@ -259,6 +271,8 @@ func (p *Proxy) getOrCreateSession(key netip.AddrPort, clientAddr netip.AddrPort
 		toClient:         make(chan packet, queueDepth),
 		toServerPipeline: toServerPipeline,
 		toClientPipeline: toClientPipeline,
+		directToServer:   toServerPipeline.Passthrough(),
+		directToClient:   toClientPipeline.Passthrough(),
 		done:             make(chan struct{}),
 	}
 	if p.metrics != nil {
@@ -279,9 +293,13 @@ func (p *Proxy) getOrCreateSession(key netip.AddrPort, clientAddr netip.AddrPort
 	p.sessions[key] = sess
 	p.sessionsMu.Unlock()
 
-	go sess.toServerLoop()
+	if !sess.directToServer {
+		go sess.toServerLoop()
+	}
 	go sess.returnReadLoop()
-	go sess.toClientLoop()
+	if !sess.directToClient {
+		go sess.toClientLoop()
+	}
 
 	p.logger.Info("opened proxy session", "client", key.String(), "upstream", p.upstreamAddr.String())
 	return sess, nil
@@ -333,6 +351,32 @@ func (s *session) toServerLoop() {
 	}, "write to upstream failed")
 }
 
+// writeUpstream sends one datagram to the server, tearing the session down
+// on failure.
+func (s *session) writeUpstream(data []byte) bool {
+	if _, err := s.upstreamConn.Write(data); err != nil {
+		if !errors.Is(err, net.ErrClosed) {
+			s.logger.Warn("write to upstream failed", "error", err)
+		}
+		_ = s.owner.removeSession(s.key, s)
+		return false
+	}
+	return true
+}
+
+// writeClient sends one datagram back to the client, tearing the session
+// down on failure.
+func (s *session) writeClient(data []byte) bool {
+	if _, err := s.listenConn.WriteToUDPAddrPort(data, s.clientAddr); err != nil {
+		if !errors.Is(err, net.ErrClosed) {
+			s.logger.Warn("write to client failed", "error", err)
+		}
+		_ = s.owner.removeSession(s.key, s)
+		return false
+	}
+	return true
+}
+
 func (s *session) returnReadLoop() {
 	buf := make([]byte, maxPacketSize)
 	for {
@@ -347,6 +391,12 @@ func (s *session) returnReadLoop() {
 
 		s.touch()
 		s.owner.toClientStats.observe(n)
+		if s.directToClient {
+			if !s.writeClient(buf[:n]) {
+				return
+			}
+			continue
+		}
 		select {
 		case <-s.done:
 			return
@@ -363,10 +413,6 @@ func (s *session) toClientLoop() {
 }
 
 func (s *session) applyLoop(input <-chan packet, pipeline *impair.Pipeline, write func([]byte) error, logMessage string) {
-	if pipeline.Passthrough() {
-		s.forwardLoop(input, write, logMessage)
-		return
-	}
 	timer := time.NewTimer(time.Hour)
 	if !timer.Stop() {
 		select {
@@ -392,25 +438,6 @@ func (s *session) applyLoop(input <-chan packet, pipeline *impair.Pipeline, writ
 		case pkt := <-input:
 			pipeline.Enqueue(time.Now(), pkt.data)
 		case <-timerCh:
-		}
-	}
-}
-
-// forwardLoop is applyLoop for an unimpaired direction: no heap, no timer,
-// no clock reads; each packet is written as soon as it is received.
-func (s *session) forwardLoop(input <-chan packet, write func([]byte) error, logMessage string) {
-	for {
-		select {
-		case <-s.done:
-			return
-		case pkt := <-input:
-			if err := write(pkt.data); err != nil {
-				if !errors.Is(err, net.ErrClosed) {
-					s.logger.Warn(logMessage, "error", err)
-				}
-				_ = s.owner.removeSession(s.key, s)
-				return
-			}
 		}
 	}
 }
