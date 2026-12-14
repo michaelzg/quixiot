@@ -18,6 +18,12 @@ var flakyDirection = DirectionConfig{
 }
 
 func benchmarkPipeline(b *testing.B, cfg DirectionConfig, hooks Hooks) {
+	// Offer 1200-byte packets just under the configured bandwidth (or every
+	// 100us when unlimited) so the queue reaches a steady-state backlog.
+	interval := 100 * time.Microsecond
+	if cfg.BandwidthBytesPerSec > 0 {
+		interval = transmitDuration(1300, cfg.BandwidthBytesPerSec)
+	}
 	p, err := NewPipelineWithHooks(cfg, 1, hooks)
 	if err != nil {
 		b.Fatal(err)
@@ -28,9 +34,7 @@ func benchmarkPipeline(b *testing.B, cfg DirectionConfig, hooks Hooks) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		// 1 packet every 100us (~96 Mbit/s offered), released as time advances,
-		// so the queue holds a realistic backlog rather than growing forever.
-		now = now.Add(100 * time.Microsecond)
+		now = now.Add(interval)
 		p.Enqueue(now, pkt)
 		ready = p.AppendReady(ready[:0], now)
 	}
