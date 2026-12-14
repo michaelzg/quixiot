@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"quixiot/internal/impair"
 	"quixiot/internal/metrics"
 )
@@ -46,11 +48,39 @@ type Proxy struct {
 	profile      impair.Profile
 	metrics      *metrics.ProxyMetrics
 
+	// Metric children resolved once; WithLabelValues on every packet costs a
+	// label hash plus a lock inside the vec.
+	toServerStats directionStats
+	toClientStats directionStats
+
 	sessionsMu sync.Mutex
 	sessions   map[netip.AddrPort]*session
 
 	closeOnce sync.Once
 	closed    chan struct{}
+}
+
+type directionStats struct {
+	packets prometheus.Counter
+	bytes   prometheus.Counter
+}
+
+func newDirectionStats(m *metrics.ProxyMetrics, direction string) directionStats {
+	if m == nil {
+		return directionStats{}
+	}
+	return directionStats{
+		packets: m.Packets.WithLabelValues(direction),
+		bytes:   m.Bytes.WithLabelValues(direction),
+	}
+}
+
+func (d directionStats) observe(n int) {
+	if d.packets == nil {
+		return
+	}
+	d.packets.Inc()
+	d.bytes.Add(float64(n))
 }
 
 type packet struct {
@@ -105,15 +135,17 @@ func New(opts Options) (*Proxy, error) {
 	}
 
 	return &Proxy{
-		listenConn:   opts.ListenConn,
-		upstreamAddr: opts.UpstreamAddr,
-		logger:       log,
-		idleTimeout:  idleTimeout,
-		dialUDP:      pickDialUDP(opts.DialUDP),
-		profile:      profile,
-		metrics:      opts.Metrics,
-		sessions:     make(map[netip.AddrPort]*session),
-		closed:       make(chan struct{}),
+		listenConn:    opts.ListenConn,
+		upstreamAddr:  opts.UpstreamAddr,
+		logger:        log,
+		idleTimeout:   idleTimeout,
+		dialUDP:       pickDialUDP(opts.DialUDP),
+		profile:       profile,
+		metrics:       opts.Metrics,
+		toServerStats: newDirectionStats(opts.Metrics, "to_server"),
+		toClientStats: newDirectionStats(opts.Metrics, "to_client"),
+		sessions:      make(map[netip.AddrPort]*session),
+		closed:        make(chan struct{}),
 	}, nil
 }
 
@@ -153,10 +185,7 @@ func (p *Proxy) Serve(ctx context.Context) error {
 			)
 			continue
 		}
-		if p.metrics != nil {
-			p.metrics.Packets.WithLabelValues("to_server").Inc()
-			p.metrics.Bytes.WithLabelValues("to_server").Add(float64(n))
-		}
+		p.toServerStats.observe(n)
 		if err := sess.enqueueIncoming(copyPacket(buf[:n])); err != nil {
 			if p.isClosed() {
 				return nil
@@ -339,10 +368,7 @@ func (s *session) returnReadLoop() {
 		}
 
 		s.touch()
-		if s.owner.metrics != nil {
-			s.owner.metrics.Packets.WithLabelValues("to_client").Inc()
-			s.owner.metrics.Bytes.WithLabelValues("to_client").Add(float64(n))
-		}
+		s.owner.toClientStats.observe(n)
 		select {
 		case <-s.done:
 			return
