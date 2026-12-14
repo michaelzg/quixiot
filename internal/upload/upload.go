@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -84,19 +85,19 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if err := os.MkdirAll(h.Dir, 0o755); err != nil {
-		http.Error(w, fmt.Sprintf("create upload dir: %v", err), http.StatusInternalServerError)
-		return
-	}
-
 	start := time.Now()
 	target := filepath.Join(h.Dir, name)
 	tmpDir := filepath.Join(h.Dir, ".tmp")
-	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
-		http.Error(w, fmt.Sprintf("create upload temp dir: %v", err), http.StatusInternalServerError)
-		return
-	}
+	// Optimistically create the temp file and only create the directories
+	// when they are missing, instead of two MkdirAll stat calls per upload.
 	tmp, err := os.CreateTemp(tmpDir, name+".*")
+	if errors.Is(err, fs.ErrNotExist) {
+		if err := os.MkdirAll(tmpDir, 0o755); err != nil {
+			http.Error(w, fmt.Sprintf("create upload temp dir: %v", err), http.StatusInternalServerError)
+			return
+		}
+		tmp, err = os.CreateTemp(tmpDir, name+".*")
+	}
 	if err != nil {
 		http.Error(w, fmt.Sprintf("create temp file: %v", err), http.StatusInternalServerError)
 		return
