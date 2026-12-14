@@ -424,37 +424,58 @@ func (s *session) toClientLoop() {
 }
 
 func (s *session) applyLoop(input <-chan packet, pipeline *impair.Pipeline, write func([]byte) error, logMessage string) {
+	// Go 1.23+ timers never deliver stale values after Stop/Reset, so no
+	// channel draining is needed. The timer is only re-armed when the
+	// pipeline's next wake time actually changes, and the clock is read once
+	// per wake-up rather than once per step.
 	timer := time.NewTimer(time.Hour)
-	if !timer.Stop() {
-		select {
-		case <-timer.C:
-		default:
-		}
-	}
+	timer.Stop()
 	defer timer.Stop()
 
-	timerCh := (<-chan time.Time)(nil)
-	var ready [][]byte
+	var (
+		ready [][]byte
+		armed time.Time
+		isSet bool
+		now   = time.Now()
+	)
 	for {
-		if !s.flushReady(pipeline, &ready, write, logMessage) {
+		if !s.flushReady(pipeline, &ready, now, write, logMessage) {
 			return
 		}
-		timerCh = resetTimer(timer, timerCh, pipeline)
+		next, ok := pipeline.NextWake()
+		switch {
+		case !ok:
+			if isSet {
+				timer.Stop()
+				isSet = false
+			}
+		case !isSet || !next.Equal(armed):
+			timer.Reset(max(next.Sub(now), 0))
+			armed, isSet = next, true
+		}
+		var timerCh <-chan time.Time
+		if isSet {
+			timerCh = timer.C
+		}
 
 		select {
 		case <-s.done:
-			pipeline.Flush(time.Now())
-			_ = s.flushReady(pipeline, &ready, write, logMessage)
+			now = time.Now()
+			pipeline.Flush(now)
+			_ = s.flushReady(pipeline, &ready, now, write, logMessage)
 			return
 		case pkt := <-input:
-			pipeline.Enqueue(time.Now(), pkt.data)
+			now = time.Now()
+			pipeline.Enqueue(now, pkt.data)
 		case <-timerCh:
+			isSet = false
+			now = time.Now()
 		}
 	}
 }
 
-func (s *session) flushReady(pipeline *impair.Pipeline, ready *[][]byte, write func([]byte) error, logMessage string) bool {
-	*ready = pipeline.AppendReady((*ready)[:0], time.Now())
+func (s *session) flushReady(pipeline *impair.Pipeline, ready *[][]byte, now time.Time, write func([]byte) error, logMessage string) bool {
+	*ready = pipeline.AppendReady((*ready)[:0], now)
 	for i, data := range *ready {
 		if err := write(data); err != nil {
 			if !errors.Is(err, net.ErrClosed) {
@@ -468,31 +489,6 @@ func (s *session) flushReady(pipeline *impair.Pipeline, ready *[][]byte, write f
 		(*ready)[i] = nil
 	}
 	return true
-}
-
-func resetTimer(timer *time.Timer, current <-chan time.Time, pipeline *impair.Pipeline) <-chan time.Time {
-	next, ok := pipeline.NextWake()
-	if !ok {
-		if current != nil && !timer.Stop() {
-			select {
-			case <-timer.C:
-			default:
-			}
-		}
-		return nil
-	}
-	if current != nil && !timer.Stop() {
-		select {
-		case <-timer.C:
-		default:
-		}
-	}
-	delay := time.Until(next)
-	if delay < 0 {
-		delay = 0
-	}
-	timer.Reset(delay)
-	return timer.C
 }
 
 // enqueueIncoming hands a client packet straight to the session's to-server
