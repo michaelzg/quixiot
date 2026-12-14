@@ -96,7 +96,6 @@ type session struct {
 	upstreamConn *net.UDPConn
 	logger       *slog.Logger
 
-	incoming chan packet
 	toServer chan packet
 	toClient chan packet
 
@@ -256,7 +255,6 @@ func (p *Proxy) getOrCreateSession(key netip.AddrPort, clientAddr netip.AddrPort
 		upstreamAddr:     p.upstreamAddr,
 		upstreamConn:     upstreamConn,
 		logger:           p.logger.With("client", key.String(), "upstream", p.upstreamAddr.String()),
-		incoming:         make(chan packet, queueDepth),
 		toServer:         make(chan packet, queueDepth),
 		toClient:         make(chan packet, queueDepth),
 		toServerPipeline: toServerPipeline,
@@ -281,7 +279,6 @@ func (p *Proxy) getOrCreateSession(key netip.AddrPort, clientAddr netip.AddrPort
 	p.sessions[key] = sess
 	p.sessionsMu.Unlock()
 
-	go sess.acceptLoop()
 	go sess.toServerLoop()
 	go sess.returnReadLoop()
 	go sess.toClientLoop()
@@ -326,22 +323,6 @@ func (p *Proxy) isClosed() bool {
 		return true
 	default:
 		return false
-	}
-}
-
-func (s *session) acceptLoop() {
-	for {
-		select {
-		case <-s.done:
-			return
-		case pkt := <-s.incoming:
-			s.touch()
-			select {
-			case <-s.done:
-				return
-			case s.toServer <- pkt:
-			}
-		}
 	}
 }
 
@@ -451,11 +432,16 @@ func resetTimer(timer *time.Timer, current <-chan time.Time, pipeline *impair.Pi
 	return timer.C
 }
 
+// enqueueIncoming hands a client packet straight to the session's to-server
+// impairment loop. (It used to pass through a separate accept goroutine whose
+// only job was touch(); that cost an extra channel hop and goroutine wakeup
+// per packet.)
 func (s *session) enqueueIncoming(pkt []byte) error {
 	select {
 	case <-s.done:
 		return os.ErrClosed
-	case s.incoming <- packet{data: pkt}:
+	case s.toServer <- packet{data: pkt}:
+		s.touch()
 		return nil
 	default:
 		return errSessionQueueFull

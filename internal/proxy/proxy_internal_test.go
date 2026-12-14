@@ -81,10 +81,10 @@ func TestProxyContinuesAfterSessionCreationFailure(t *testing.T) {
 
 func TestSessionEnqueueIncomingReturnsQueueFullWhenFull(t *testing.T) {
 	sess := &session{
-		incoming: make(chan packet, 1),
+		toServer: make(chan packet, 1),
 		done:     make(chan struct{}),
 	}
-	sess.incoming <- packet{data: []byte("first")}
+	sess.toServer <- packet{data: []byte("first")}
 
 	err := sess.enqueueIncoming([]byte("second"))
 	if !errors.Is(err, errSessionQueueFull) {
