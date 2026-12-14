@@ -90,7 +90,7 @@ type packet struct {
 type session struct {
 	owner        *Proxy
 	key          netip.AddrPort
-	clientAddr   *net.UDPAddr
+	clientAddr   netip.AddrPort
 	listenConn   *net.UDPConn
 	upstreamAddr *net.UDPAddr
 	upstreamConn *net.UDPConn
@@ -162,7 +162,9 @@ func (p *Proxy) Serve(ctx context.Context) error {
 
 	buf := make([]byte, maxPacketSize)
 	for {
-		n, clientAddr, err := p.listenConn.ReadFromUDP(buf)
+		// ReadFromUDPAddrPort returns the source as a value; ReadFromUDP
+		// heap-allocates a *net.UDPAddr for every datagram.
+		n, clientAddr, err := p.listenConn.ReadFromUDPAddrPort(buf)
 		if err != nil {
 			if errors.Is(err, net.ErrClosed) || ctx.Err() != nil || p.isClosed() {
 				return nil
@@ -170,12 +172,7 @@ func (p *Proxy) Serve(ctx context.Context) error {
 			return fmt.Errorf("proxy: read client packet: %w", err)
 		}
 
-		key, err := udpAddrToAddrPort(clientAddr)
-		if err != nil {
-			p.logger.Warn("drop packet with unparseable client addr", "remote", clientAddr.String(), "error", err)
-			continue
-		}
-
+		key := clientKey(clientAddr)
 		sess, err := p.getOrCreateSession(key, clientAddr)
 		if err != nil {
 			p.logger.Warn("drop client packet: failed to create proxy session",
@@ -224,7 +221,7 @@ func (p *Proxy) Close() error {
 	return closeErr
 }
 
-func (p *Proxy) getOrCreateSession(key netip.AddrPort, clientAddr *net.UDPAddr) (*session, error) {
+func (p *Proxy) getOrCreateSession(key netip.AddrPort, clientAddr netip.AddrPort) (*session, error) {
 	p.sessionsMu.Lock()
 	if sess, ok := p.sessions[key]; ok {
 		p.sessionsMu.Unlock()
@@ -254,7 +251,7 @@ func (p *Proxy) getOrCreateSession(key netip.AddrPort, clientAddr *net.UDPAddr) 
 	sess := &session{
 		owner:            p,
 		key:              key,
-		clientAddr:       cloneUDPAddr(clientAddr),
+		clientAddr:       clientAddr,
 		listenConn:       p.listenConn,
 		upstreamAddr:     p.upstreamAddr,
 		upstreamConn:     upstreamConn,
@@ -379,7 +376,7 @@ func (s *session) returnReadLoop() {
 
 func (s *session) toClientLoop() {
 	s.applyLoop(s.toClient, s.toClientPipeline, func(data []byte) error {
-		_, err := s.listenConn.WriteToUDP(data, s.clientAddr)
+		_, err := s.listenConn.WriteToUDPAddrPort(data, s.clientAddr)
 		return err
 	}, "write to client failed")
 }
@@ -497,31 +494,11 @@ func (s *session) idleFor() time.Duration {
 	return time.Since(last)
 }
 
-func udpAddrToAddrPort(addr *net.UDPAddr) (netip.AddrPort, error) {
-	if addr == nil {
-		return netip.AddrPort{}, fmt.Errorf("nil UDP addr")
-	}
-	ip, ok := netip.AddrFromSlice(addr.IP)
-	if !ok {
-		return netip.AddrPort{}, fmt.Errorf("invalid IP %v", addr.IP)
-	}
-	if addr.Zone != "" {
-		ip = ip.WithZone(addr.Zone)
-	}
-	return netip.AddrPortFrom(ip.Unmap(), uint16(addr.Port)), nil
-}
-
-func cloneUDPAddr(addr *net.UDPAddr) *net.UDPAddr {
-	if addr == nil {
-		return nil
-	}
-	ip := make(net.IP, len(addr.IP))
-	copy(ip, addr.IP)
-	return &net.UDPAddr{
-		IP:   ip,
-		Port: addr.Port,
-		Zone: addr.Zone,
-	}
+// clientKey normalizes a client address for the session table so that an
+// IPv4 client seen through a dual-stack socket (::ffff:a.b.c.d) and the same
+// client seen as plain IPv4 share one session. Zones are preserved.
+func clientKey(addr netip.AddrPort) netip.AddrPort {
+	return netip.AddrPortFrom(addr.Addr().Unmap(), addr.Port())
 }
 
 func copyPacket(src []byte) []byte {

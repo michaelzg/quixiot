@@ -10,19 +10,21 @@ import (
 	"time"
 )
 
-func TestUDPAddrToAddrPortPreservesIPv6Zone(t *testing.T) {
-	addr := &net.UDPAddr{
-		IP:   net.ParseIP("fe80::1"),
-		Port: 4443,
-		Zone: "en0",
-	}
+func TestClientKeyPreservesIPv6Zone(t *testing.T) {
+	addr := netip.AddrPortFrom(netip.MustParseAddr("fe80::1").WithZone("en0"), 4443)
 
-	got, err := udpAddrToAddrPort(addr)
-	if err != nil {
-		t.Fatalf("udpAddrToAddrPort: %v", err)
-	}
-
+	got := clientKey(addr)
 	want := netip.MustParseAddrPort("[fe80::1%en0]:4443")
+	if got != want {
+		t.Fatalf("addrport: want %s got %s", want, got)
+	}
+}
+
+func TestClientKeyUnmapsIPv4(t *testing.T) {
+	addr := netip.MustParseAddrPort("[::ffff:127.0.0.1]:4443")
+
+	got := clientKey(addr)
+	want := netip.MustParseAddrPort("127.0.0.1:4443")
 	if got != want {
 		t.Fatalf("addrport: want %s got %s", want, got)
 	}
