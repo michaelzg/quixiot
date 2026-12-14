@@ -26,7 +26,7 @@ func benchmarkPublish(b *testing.B, subscribers int, withMetrics bool) {
 			broker:      br,
 			clientID:    fmt.Sprintf("c%d", i),
 			outDatagram: make(chan outboundDatagram, outDatagramDepth),
-			outStream:   make(chan wire.Frame, outStreamDepth),
+			outStream:   make(chan outboundStream, outStreamDepth),
 			subs:        make(map[string]struct{}),
 		}
 		sessions[i] = s
@@ -72,7 +72,7 @@ func BenchmarkPublishParallel(b *testing.B) {
 		s := &Session{
 			broker:      br,
 			outDatagram: make(chan outboundDatagram, outDatagramDepth),
-			outStream:   make(chan wire.Frame, outStreamDepth),
+			outStream:   make(chan outboundStream, outStreamDepth),
 			subs:        make(map[string]struct{}),
 		}
 		sessions = append(sessions, s)
@@ -125,7 +125,7 @@ func BenchmarkPublishStream64Subs(b *testing.B) {
 		s := &Session{
 			broker:      br,
 			outDatagram: make(chan outboundDatagram, outDatagramDepth),
-			outStream:   make(chan wire.Frame, outStreamDepth),
+			outStream:   make(chan outboundStream, outStreamDepth),
 			subs:        make(map[string]struct{}),
 		}
 		sessions[i] = s
@@ -154,6 +154,7 @@ func BenchmarkPublishStream64Subs(b *testing.B) {
 }
 
 // writeStreamItem is what streamWriter does to a queued item on its stream.
-func writeStreamItem(w io.Writer, frame wire.Frame) error {
-	return wire.WriteStreamFrame(w, frame)
+func writeStreamItem(w io.Writer, item outboundStream) error {
+	_, err := w.Write(item.data)
+	return err
 }

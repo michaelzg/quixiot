@@ -96,8 +96,16 @@ func (b *Broker) Publish(frame wire.Frame, surface Surface) {
 		return
 	}
 	if surface != SurfaceDatagram {
+		// Frame once (length prefix included) for all subscribers, rather
+		// than once per subscriber in each streamWriter.
+		data, err := wire.AppendStreamFrame(nil, frame)
+		if err != nil {
+			b.logger.Warn("encode stream frame failed", "topic", frame.Topic, "error", err)
+			return
+		}
+		item := outboundStream{topic: frame.Topic, data: data, payloadLen: len(frame.Payload)}
 		for _, sess := range subscribers {
-			sess.enqueueStream(frame)
+			sess.enqueueStream(item)
 		}
 		return
 	}

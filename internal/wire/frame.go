@@ -93,16 +93,7 @@ func DecodeOwned(data []byte) (Frame, error) {
 // so a QUIC stream sees one write (and one allocation) per frame instead of
 // a separate header write.
 func WriteStreamFrame(w io.Writer, frame Frame) error {
-	if frame.Kind == 0 {
-		return fmt.Errorf("wire: frame kind is required")
-	}
-	if frame.Topic == "" {
-		return fmt.Errorf("wire: frame topic is required")
-	}
-	size := EncodedLen(frame)
-	buf := make([]byte, 0, quicvarint.Len(uint64(size))+size)
-	buf = quicvarint.Append(buf, uint64(size))
-	buf, err := AppendEncode(buf, frame)
+	buf, err := AppendStreamFrame(nil, frame)
 	if err != nil {
 		return err
 	}
@@ -110,6 +101,23 @@ func WriteStreamFrame(w io.Writer, frame Frame) error {
 		return fmt.Errorf("wire: write frame: %w", err)
 	}
 	return nil
+}
+
+// AppendStreamFrame appends frame's length-prefixed stream encoding (as
+// written by WriteStreamFrame) to dst.
+func AppendStreamFrame(dst []byte, frame Frame) ([]byte, error) {
+	if frame.Kind == 0 {
+		return dst, fmt.Errorf("wire: frame kind is required")
+	}
+	if frame.Topic == "" {
+		return dst, fmt.Errorf("wire: frame topic is required")
+	}
+	size := EncodedLen(frame)
+	if dst == nil {
+		dst = make([]byte, 0, quicvarint.Len(uint64(size))+size)
+	}
+	dst = quicvarint.Append(dst, uint64(size))
+	return AppendEncode(dst, frame)
 }
 
 // ReadStreamFrame reads one length-prefixed frame. The varint prefix is

@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"bytes"
 	"io"
 	"log/slog"
 	"testing"
@@ -13,13 +14,13 @@ func TestBrokerPublishesToSubscribers(t *testing.T) {
 	a := &Session{
 		broker:      b,
 		outDatagram: make(chan outboundDatagram, 1),
-		outStream:   make(chan wire.Frame, 1),
+		outStream:   make(chan outboundStream, 1),
 		subs:        make(map[string]struct{}),
 	}
 	c := &Session{
 		broker:      b,
 		outDatagram: make(chan outboundDatagram, 1),
-		outStream:   make(chan wire.Frame, 1),
+		outStream:   make(chan outboundStream, 1),
 		subs:        make(map[string]struct{}),
 	}
 
@@ -57,5 +58,35 @@ func TestSessionDatagramQueueDropsOldest(t *testing.T) {
 	got2 := <-sess.outDatagram
 	if string(got1.data) != "second" || string(got2.data) != "third" {
 		t.Fatalf("queue contents: want second/third got %q/%q", got1.data, got2.data)
+	}
+}
+
+func TestBrokerPublishesStreamFramesToSubscribers(t *testing.T) {
+	b := New(slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
+	subs := make([]*Session, 2)
+	for i := range subs {
+		subs[i] = &Session{
+			broker:      b,
+			outDatagram: make(chan outboundDatagram, 1),
+			outStream:   make(chan outboundStream, 1),
+			subs:        make(map[string]struct{}),
+		}
+		b.subscribe(subs[i], "cmds")
+	}
+	b.Publish(wire.Frame{Kind: wire.KindPub, Topic: "cmds", Payload: []byte("reboot")}, SurfaceStream)
+
+	for _, sess := range subs {
+		select {
+		case item := <-sess.outStream:
+			got, err := wire.ReadStreamFrame(bytes.NewReader(item.data))
+			if err != nil {
+				t.Fatalf("read delivered stream frame: %v", err)
+			}
+			if got.Kind != wire.KindPub || got.Topic != "cmds" || string(got.Payload) != "reboot" || item.payloadLen != 6 {
+				t.Fatalf("unexpected frame: %+v (payloadLen %d)", got, item.payloadLen)
+			}
+		default:
+			t.Fatal("expected stream delivery")
+		}
 	}
 }

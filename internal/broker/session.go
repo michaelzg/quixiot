@@ -28,7 +28,7 @@ type Session struct {
 	logger   *slog.Logger
 
 	outDatagram chan outboundDatagram
-	outStream   chan wire.Frame
+	outStream   chan outboundStream
 
 	subsMu sync.Mutex
 	subs   map[string]struct{}
@@ -52,7 +52,7 @@ func (b *Broker) HandleRequest(w http.ResponseWriter, r *http.Request, server *w
 		clientID:    clientID,
 		logger:      b.logger.With("client_id", clientID, "remote", sess.RemoteAddr().String()),
 		outDatagram: make(chan outboundDatagram, outDatagramDepth),
-		outStream:   make(chan wire.Frame, outStreamDepth),
+		outStream:   make(chan outboundStream, outStreamDepth),
 		subs:        make(map[string]struct{}),
 	}
 	bs.serve()
@@ -165,26 +165,34 @@ func (s *Session) datagramWriter() {
 	}
 }
 
+// outboundStream is a stream-surface publish already framed (length prefix
+// included) by Broker.Publish and shared read-only by every subscriber.
+type outboundStream struct {
+	topic      string
+	data       []byte
+	payloadLen int
+}
+
 func (s *Session) streamWriter() {
 	for {
 		select {
 		case <-s.sessionContext().Done():
 			return
-		case frame := <-s.outStream:
+		case item := <-s.outStream:
 			str, err := s.wt.OpenUniStreamSync(s.sessionContext())
 			if err != nil {
-				s.logger.Warn("open uni stream failed", "topic", frame.Topic, "error", err)
+				s.logger.Warn("open uni stream failed", "topic", item.topic, "error", err)
 				return
 			}
 			inc(s.broker.stats.deliveryOut)
-			if err := wire.WriteStreamFrame(str, frame); err != nil {
-				s.logger.Warn("write uni stream frame failed", "topic", frame.Topic, "error", err)
+			if _, err := str.Write(item.data); err != nil {
+				s.logger.Warn("write uni stream frame failed", "topic", item.topic, "error", err)
 				_ = str.Close()
 				continue
 			}
-			addBytes(s.broker.stats.streamOut, len(frame.Payload))
+			addBytes(s.broker.stats.streamOut, item.payloadLen)
 			if err := str.Close(); err != nil {
-				s.logger.Warn("close uni stream failed", "topic", frame.Topic, "error", err)
+				s.logger.Warn("close uni stream failed", "topic", item.topic, "error", err)
 			}
 		}
 	}
@@ -233,9 +241,9 @@ func (s *Session) enqueueDatagram(item outboundDatagram) {
 	}
 }
 
-func (s *Session) enqueueStream(frame wire.Frame) {
+func (s *Session) enqueueStream(item outboundStream) {
 	select {
-	case s.outStream <- frame:
+	case s.outStream <- item:
 	case <-s.sessionContext().Done():
 	}
 }
