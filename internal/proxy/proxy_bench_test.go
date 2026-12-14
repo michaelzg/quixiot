@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"syscall"
 	"testing"
 	"time"
 
@@ -79,6 +80,7 @@ func benchmarkProxyEcho(b *testing.B, profile impair.Profile, window int) {
 
 	b.SetBytes(int64(len(pkt)))
 	b.ReportAllocs()
+	cpuStart := processCPU()
 	b.ResetTimer()
 	sent, recv, lost := 0, 0, 0
 	for recv+lost < b.N {
@@ -96,6 +98,10 @@ func benchmarkProxyEcho(b *testing.B, profile impair.Profile, window int) {
 		recv++
 	}
 	b.StopTimer()
+	// Process CPU time (user+sys) per round trip covers the proxy, the echo
+	// server and the client together. Unlike wall time it does not count
+	// time spent waiting for a core, so it stays meaningful on a busy host.
+	b.ReportMetric(float64(processCPU()-cpuStart)/float64(b.N), "cpu-ns/op")
 	if lost > 0 {
 		b.ReportMetric(float64(lost)/float64(b.N), "lost/op")
 	}
@@ -115,4 +121,10 @@ func BenchmarkSessionSeed(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		_ = sessionSeed(42, key, "to-server")
 	}
+}
+
+func processCPU() time.Duration {
+	var ru syscall.Rusage
+	_ = syscall.Getrusage(syscall.RUSAGE_SELF, &ru)
+	return time.Duration(ru.Utime.Nano() + ru.Stime.Nano())
 }
