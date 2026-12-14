@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"log/slog"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -75,7 +77,7 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h.MaxStorageBytes > 0 {
 		body = http.MaxBytesReader(w, r.Body, h.MaxStorageBytes)
 	}
-	written, err := io.Copy(io.MultiWriter(tmp, hasher), body)
+	written, err := copyAndHash(tmp, hasher, body)
 	if err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
@@ -134,6 +136,38 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	if err := json.NewEncoder(w).Encode(resp); err != nil {
 		h.logger().Error("write upload response", "error", err)
+	}
+}
+
+// copyBufSize is large enough that a multi-MiB upload is written to disk in
+// a handful of syscalls rather than in io.Copy's default 32 KiB steps.
+const copyBufSize = 256 << 10
+
+var copyBufPool = sync.Pool{New: func() any { return new([copyBufSize]byte) }}
+
+// copyAndHash streams src into dst and h with a pooled buffer. It replaces
+// io.Copy(io.MultiWriter(dst, h), src), which allocated a fresh 32 KiB buffer
+// per request because a MultiWriter offers no ReaderFrom fast path.
+func copyAndHash(dst io.Writer, h hash.Hash, src io.Reader) (int64, error) {
+	buf := copyBufPool.Get().(*[copyBufSize]byte)
+	defer copyBufPool.Put(buf)
+
+	var written int64
+	for {
+		n, rerr := src.Read(buf[:])
+		if n > 0 {
+			h.Write(buf[:n]) // hash.Hash.Write never returns an error
+			if _, werr := dst.Write(buf[:n]); werr != nil {
+				return written, werr
+			}
+			written += int64(n)
+		}
+		if rerr == io.EOF {
+			return written, nil
+		}
+		if rerr != nil {
+			return written, rerr
+		}
 	}
 }
 
