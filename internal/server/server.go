@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 	"github.com/quic-go/webtransport-go"
@@ -65,6 +66,18 @@ type Server struct {
 	startedAt  time.Time
 	reqSeq     uint64
 	closeOnce  sync.Once
+
+	// HTTP metric children, resolved lazily per (method, route, status) and
+	// cached so a request does not format the status code and hash three
+	// label values inside the HistogramVec.
+	httpDurations sync.Map // httpRouteKey -> prometheus.Observer
+	h3BytesIn     prometheus.Counter
+	h3BytesOut    prometheus.Counter
+}
+
+type httpRouteKey struct {
+	method, route string
+	status        int
 }
 
 type stateResponse struct {
@@ -135,6 +148,10 @@ func New(opts Options) (*Server, error) {
 		metrics:    opts.Metrics,
 	}
 	s.broker = broker.New(log, s.metrics)
+	if s.metrics != nil {
+		s.h3BytesIn = s.metrics.Bytes.WithLabelValues("h3", "in")
+		s.h3BytesOut = s.metrics.Bytes.WithLabelValues("h3", "out")
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /state", s.handleState)
@@ -311,15 +328,24 @@ func (s *Server) instrumentHTTP(next http.Handler) http.Handler {
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(rec, r)
 
-		path := routeLabel(r)
-		s.metrics.HTTPDuration.WithLabelValues(r.Method, path, strconv.Itoa(rec.status)).Observe(time.Since(start).Seconds())
+		s.httpDuration(r.Method, routeLabel(r), rec.status).Observe(time.Since(start).Seconds())
 		if r.ContentLength > 0 {
-			s.metrics.Bytes.WithLabelValues("h3", "in").Add(float64(r.ContentLength))
+			s.h3BytesIn.Add(float64(r.ContentLength))
 		}
 		if rec.bytes > 0 {
-			s.metrics.Bytes.WithLabelValues("h3", "out").Add(float64(rec.bytes))
+			s.h3BytesOut.Add(float64(rec.bytes))
 		}
 	})
+}
+
+func (s *Server) httpDuration(method, route string, status int) prometheus.Observer {
+	key := httpRouteKey{method: method, route: route, status: status}
+	if obs, ok := s.httpDurations.Load(key); ok {
+		return obs.(prometheus.Observer)
+	}
+	obs := s.metrics.HTTPDuration.WithLabelValues(method, route, strconv.Itoa(status))
+	s.httpDurations.Store(key, obs)
+	return obs
 }
 
 func routeLabel(r *http.Request) string {

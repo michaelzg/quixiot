@@ -18,12 +18,16 @@ func (w *discardResponseWriter) Write(p []byte) (int, error) { return len(p), ni
 func (w *discardResponseWriter) WriteHeader(int)             {}
 
 func newBenchServer() (*Server, http.Handler) {
+	m := metrics.NewServer()
 	s := &Server{
 		logger:    slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelInfo})),
 		version:   "bench",
 		startedAt: time.Now().UTC(),
-		metrics:   metrics.NewServer(),
+		metrics:   m,
 	}
+	// Mirror New's metric setup.
+	s.h3BytesIn = m.Bytes.WithLabelValues("h3", "in")
+	s.h3BytesOut = m.Bytes.WithLabelValues("h3", "out")
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /state", s.handleState)
 	mux.HandleFunc("GET /config/{clientID}", s.handleConfig)
