@@ -149,6 +149,12 @@ func sanitizeFilename(name string) (string, error) {
 		return "", fmt.Errorf("upload name must not be %q", name)
 	}
 
+	// Fast path: names that are already safe (the normal case) are returned
+	// as-is without building a new string.
+	if safeFilename(name) {
+		return name, nil
+	}
+
 	var b strings.Builder
 	for _, r := range name {
 		switch {
@@ -169,6 +175,19 @@ func sanitizeFilename(name string) (string, error) {
 		return "", fmt.Errorf("upload name %q has no safe filename content", name)
 	}
 	return safe, nil
+}
+
+func safeFilename(name string) bool {
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case c == '.', c == '-', c == '_':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 type PruneResult struct {
