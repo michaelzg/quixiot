@@ -549,19 +549,19 @@ func (p *Proxy) pipelineHooks(direction string) impair.Hooks {
 	if p.metrics == nil {
 		return impair.Hooks{}
 	}
+	// Resolve the labelled children once per session rather than on every
+	// impaired packet.
+	drops := p.metrics.Drops.WithLabelValues(direction)
+	duplicates := p.metrics.Duplicates.WithLabelValues(direction)
+	reorders := p.metrics.Reorders.WithLabelValues(direction)
+	delay := p.metrics.EnforcedDelay.WithLabelValues(direction)
 	return impair.Hooks{
-		OnDrop: func() {
-			p.metrics.Drops.WithLabelValues(direction).Inc()
-		},
-		OnDuplicate: func() {
-			p.metrics.Duplicates.WithLabelValues(direction).Inc()
-		},
-		OnReorder: func() {
-			p.metrics.Reorders.WithLabelValues(direction).Inc()
-		},
-		OnDelay: func(delay time.Duration) {
-			if delay > 0 {
-				p.metrics.EnforcedDelay.WithLabelValues(direction).Observe(delay.Seconds())
+		OnDrop:      drops.Inc,
+		OnDuplicate: duplicates.Inc,
+		OnReorder:   reorders.Inc,
+		OnDelay: func(d time.Duration) {
+			if d > 0 {
+				delay.Observe(d.Seconds())
 			}
 		},
 	}
