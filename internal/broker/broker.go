@@ -25,10 +25,12 @@ type Broker struct {
 
 	// topics maps a topic to its subscribers. Each slice is immutable once
 	// stored: subscribe/unsubscribe install a new slice (copy-on-write), so
-	// Publish can iterate the snapshot after dropping the lock without
-	// copying it. Subscription changes are rare next to publishes.
-	mu     sync.RWMutex
-	topics map[string][]*Session
+	// Publish iterates a snapshot without copying it. Writers serialize on
+	// mu; readers go through the sync.Map, whose Load on a stable key takes
+	// no lock and writes no shared memory, so concurrent publishers from many
+	// device sessions do not contend on an RWMutex reader count.
+	mu     sync.Mutex
+	topics sync.Map // string -> []*Session
 }
 
 func New(log *slog.Logger, m *metrics.ServerMetrics) *Broker {
@@ -39,7 +41,6 @@ func New(log *slog.Logger, m *metrics.ServerMetrics) *Broker {
 		logger:  log,
 		metrics: m,
 		stats:   newBrokerStats(m),
-		topics:  make(map[string][]*Session),
 	}
 }
 
@@ -89,9 +90,7 @@ func (b *Broker) Publish(frame wire.Frame, surface Surface) {
 			b.metrics.Bytes.WithLabelValues(surfaceLabel(surface), "in").Add(float64(len(frame.Payload)))
 		}
 	}
-	b.mu.RLock()
-	subscribers := b.topics[frame.Topic]
-	b.mu.RUnlock()
+	subscribers := b.subscribers(frame.Topic)
 
 	if len(subscribers) == 0 {
 		return
@@ -123,17 +122,25 @@ func (b *Broker) Publish(frame wire.Frame, surface Surface) {
 	}
 }
 
+func (b *Broker) subscribers(topic string) []*Session {
+	v, ok := b.topics.Load(topic)
+	if !ok {
+		return nil
+	}
+	return v.([]*Session)
+}
+
 func (b *Broker) subscribe(sess *Session, topic string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	subs := b.topics[topic]
+	subs := b.subscribers(topic)
 	if slices.Contains(subs, sess) {
 		return
 	}
 	next := make([]*Session, len(subs), len(subs)+1)
 	copy(next, subs)
-	b.topics[topic] = append(next, sess)
+	b.topics.Store(topic, append(next, sess))
 	if b.metrics != nil {
 		b.metrics.PubSubSubscribers.WithLabelValues(topic).Inc()
 	}
@@ -149,14 +156,15 @@ func (b *Broker) removeSession(sess *Session) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	for topic := range b.topics {
-		b.removeFromTopicLocked(sess, topic)
-	}
+	b.topics.Range(func(topic, _ any) bool {
+		b.removeFromTopicLocked(sess, topic.(string))
+		return true
+	})
 }
 
 // removeFromTopicLocked installs a new subscriber slice without sess.
 func (b *Broker) removeFromTopicLocked(sess *Session, topic string) {
-	subs := b.topics[topic]
+	subs := b.subscribers(topic)
 	idx := slices.Index(subs, sess)
 	if idx < 0 {
 		return
@@ -165,12 +173,12 @@ func (b *Broker) removeFromTopicLocked(sess *Session, topic string) {
 		b.metrics.PubSubSubscribers.WithLabelValues(topic).Dec()
 	}
 	if len(subs) == 1 {
-		delete(b.topics, topic)
+		b.topics.Delete(topic)
 		return
 	}
 	next := make([]*Session, 0, len(subs)-1)
 	next = append(next, subs[:idx]...)
-	b.topics[topic] = append(next, subs[idx+1:]...)
+	b.topics.Store(topic, append(next, subs[idx+1:]...))
 }
 
 func surfaceLabel(surface Surface) string {
