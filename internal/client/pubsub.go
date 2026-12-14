@@ -91,20 +91,13 @@ func (p *PubSubSession) Unsubscribe(ctx context.Context, topic string) error {
 }
 
 func (p *PubSubSession) PublishStream(ctx context.Context, topic string, payload []byte) error {
-	return p.writeControl(ctx, wire.Frame{
-		Kind:    wire.KindPub,
-		Topic:   topic,
-		Payload: append([]byte(nil), payload...),
-	})
+	// writeControl encodes synchronously, so payload need not be copied.
+	return p.writeControl(ctx, wire.Frame{Kind: wire.KindPub, Topic: topic, Payload: payload})
 }
 
 func (p *PubSubSession) PublishDatagram(topic string, payload []byte) error {
-	frame := wire.Frame{
-		Kind:    wire.KindPub,
-		Topic:   topic,
-		Payload: append([]byte(nil), payload...),
-	}
-	data, err := wire.Encode(frame)
+	// Encode copies payload into the datagram buffer; no pre-copy needed.
+	data, err := wire.Encode(wire.Frame{Kind: wire.KindPub, Topic: topic, Payload: payload})
 	if err != nil {
 		return err
 	}
@@ -169,7 +162,9 @@ func (p *PubSubSession) readDatagrams() {
 			}
 			return
 		}
-		frame, err := wire.Decode(data)
+		// The datagram buffer is ours (quic-go allocates one per datagram),
+		// so decode without copying the payload.
+		frame, err := wire.DecodeOwned(data)
 		if err != nil {
 			p.logger.Warn("drop invalid pubsub datagram", "error", err)
 			continue
@@ -208,9 +203,12 @@ func (p *PubSubSession) deliver(frame wire.Frame, surface Surface) {
 	if frame.Kind != wire.KindPub {
 		return
 	}
+	// Both callers pass frames whose payload buffer is owned by this
+	// message alone (a fresh datagram or a ReadStreamFrame body), so the
+	// payload is handed over without another copy.
 	msg := PubSubMessage{
 		Topic:   frame.Topic,
-		Payload: append([]byte(nil), frame.Payload...),
+		Payload: frame.Payload,
 		Surface: surface,
 	}
 	if p.metrics != nil && surface == SurfaceDatagram {

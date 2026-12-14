@@ -122,7 +122,9 @@ func (s *Session) datagramReader() {
 			s.logger.Warn("drop oversized incoming datagram", "bytes", len(data))
 			continue
 		}
-		frame, err := wire.Decode(data)
+		// quic-go hands each received datagram over in a fresh buffer, so the
+		// frame may alias it instead of copying the payload.
+		frame, err := wire.DecodeOwned(data)
 		if err != nil {
 			if s.broker.metrics != nil {
 				s.broker.metrics.PubSubDrops.WithLabelValues("wt_datagram", "", "incoming_invalid").Inc()

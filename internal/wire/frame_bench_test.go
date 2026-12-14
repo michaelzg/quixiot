@@ -28,6 +28,17 @@ func BenchmarkDecode(b *testing.B) {
 	}
 }
 
+func BenchmarkDecodeOwned(b *testing.B) {
+	data, _ := Encode(benchFrame)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := DecodeOwned(data); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 // countingWriter records Write calls: on a QUIC stream each Write is a
 // separate trip through the stream's send machinery.
 type countingWriter struct{ writes int }
