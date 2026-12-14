@@ -129,6 +129,12 @@ func NewPipelineWithHooks(cfg DirectionConfig, seed int64, hooks Hooks) (*Pipeli
 	}, nil
 }
 
+// Passthrough reports whether the pipeline applies no impairment at all, in
+// which case callers may forward packets directly and skip scheduling.
+func (p *Pipeline) Passthrough() bool {
+	return p == nil || p.cfg == DirectionConfig{}
+}
+
 // offset converts t to nanoseconds since the pipeline epoch.
 func (p *Pipeline) offset(t time.Time) int64 {
 	if !p.epochSet {

@@ -363,6 +363,10 @@ func (s *session) toClientLoop() {
 }
 
 func (s *session) applyLoop(input <-chan packet, pipeline *impair.Pipeline, write func([]byte) error, logMessage string) {
+	if pipeline.Passthrough() {
+		s.forwardLoop(input, write, logMessage)
+		return
+	}
 	timer := time.NewTimer(time.Hour)
 	if !timer.Stop() {
 		select {
@@ -388,6 +392,25 @@ func (s *session) applyLoop(input <-chan packet, pipeline *impair.Pipeline, writ
 		case pkt := <-input:
 			pipeline.Enqueue(time.Now(), pkt.data)
 		case <-timerCh:
+		}
+	}
+}
+
+// forwardLoop is applyLoop for an unimpaired direction: no heap, no timer,
+// no clock reads; each packet is written as soon as it is received.
+func (s *session) forwardLoop(input <-chan packet, write func([]byte) error, logMessage string) {
+	for {
+		select {
+		case <-s.done:
+			return
+		case pkt := <-input:
+			if err := write(pkt.data); err != nil {
+				if !errors.Is(err, net.ErrClosed) {
+					s.logger.Warn(logMessage, "error", err)
+				}
+				_ = s.owner.removeSession(s.key, s)
+				return
+			}
 		}
 	}
 }
