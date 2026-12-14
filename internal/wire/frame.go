@@ -24,19 +24,30 @@ type Frame struct {
 }
 
 func Encode(frame Frame) ([]byte, error) {
+	return AppendEncode(nil, frame)
+}
+
+// EncodedLen is the size of frame's encoding as produced by Encode.
+func EncodedLen(frame Frame) int {
+	return 1 + quicvarint.Len(uint64(len(frame.Topic))) + len(frame.Topic) + len(frame.Payload)
+}
+
+// AppendEncode appends frame's encoding to dst.
+func AppendEncode(dst []byte, frame Frame) ([]byte, error) {
 	if frame.Kind == 0 {
-		return nil, fmt.Errorf("wire: frame kind is required")
+		return dst, fmt.Errorf("wire: frame kind is required")
 	}
 	if frame.Topic == "" {
-		return nil, fmt.Errorf("wire: frame topic is required")
+		return dst, fmt.Errorf("wire: frame topic is required")
 	}
-
-	out := make([]byte, 0, 1+quicvarint.Len(uint64(len(frame.Topic)))+len(frame.Topic)+len(frame.Payload))
-	out = append(out, byte(frame.Kind))
-	out = quicvarint.Append(out, uint64(len(frame.Topic)))
-	out = append(out, frame.Topic...)
-	out = append(out, frame.Payload...)
-	return out, nil
+	if dst == nil {
+		dst = make([]byte, 0, EncodedLen(frame))
+	}
+	dst = append(dst, byte(frame.Kind))
+	dst = quicvarint.Append(dst, uint64(len(frame.Topic)))
+	dst = append(dst, frame.Topic...)
+	dst = append(dst, frame.Payload...)
+	return dst, nil
 }
 
 func Decode(data []byte) (Frame, error) {
@@ -69,18 +80,25 @@ func Decode(data []byte) (Frame, error) {
 	}, nil
 }
 
+// WriteStreamFrame writes a length-prefixed frame with a single Write call,
+// so a QUIC stream sees one write (and one allocation) per frame instead of
+// a separate header write.
 func WriteStreamFrame(w io.Writer, frame Frame) error {
-	data, err := Encode(frame)
+	if frame.Kind == 0 {
+		return fmt.Errorf("wire: frame kind is required")
+	}
+	if frame.Topic == "" {
+		return fmt.Errorf("wire: frame topic is required")
+	}
+	size := EncodedLen(frame)
+	buf := make([]byte, 0, quicvarint.Len(uint64(size))+size)
+	buf = quicvarint.Append(buf, uint64(size))
+	buf, err := AppendEncode(buf, frame)
 	if err != nil {
 		return err
 	}
-
-	header := quicvarint.Append(make([]byte, 0, quicvarint.Len(uint64(len(data)))), uint64(len(data)))
-	if _, err := w.Write(header); err != nil {
-		return fmt.Errorf("wire: write frame header: %w", err)
-	}
-	if _, err := w.Write(data); err != nil {
-		return fmt.Errorf("wire: write frame body: %w", err)
+	if _, err := w.Write(buf); err != nil {
+		return fmt.Errorf("wire: write frame: %w", err)
 	}
 	return nil
 }
