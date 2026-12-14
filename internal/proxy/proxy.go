@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"quixiot/internal/impair"
 	"quixiot/internal/metrics"
 )
@@ -23,6 +25,11 @@ const (
 	sweepInterval  = time.Minute
 	maxPacketSize  = 64 * 1024
 	queueDepth     = 256
+
+	// pooledBufSize covers a full-size QUIC packet on a 1500-byte MTU path
+	// with headroom; larger datagrams fall back to an exact allocation.
+	pooledBufSize   = 2048
+	bufFreeListSize = 1024
 )
 
 var errSessionQueueFull = errors.New("proxy: session ingress queue full")
@@ -46,11 +53,44 @@ type Proxy struct {
 	profile      impair.Profile
 	metrics      *metrics.ProxyMetrics
 
+	// Metric children resolved once; WithLabelValues on every packet costs a
+	// label hash plus a lock inside the vec.
+	toServerStats directionStats
+	toClientStats directionStats
+
+	// bufs is a free list of packet buffers for the impaired path. A buffered
+	// channel is used instead of sync.Pool because putting a []byte into a
+	// sync.Pool allocates its slice header.
+	bufs chan []byte
+
 	sessionsMu sync.Mutex
 	sessions   map[netip.AddrPort]*session
 
 	closeOnce sync.Once
 	closed    chan struct{}
+}
+
+type directionStats struct {
+	packets prometheus.Counter
+	bytes   prometheus.Counter
+}
+
+func newDirectionStats(m *metrics.ProxyMetrics, direction string) directionStats {
+	if m == nil {
+		return directionStats{}
+	}
+	return directionStats{
+		packets: m.Packets.WithLabelValues(direction),
+		bytes:   m.Bytes.WithLabelValues(direction),
+	}
+}
+
+func (d directionStats) observe(n int) {
+	if d.packets == nil {
+		return
+	}
+	d.packets.Inc()
+	d.bytes.Add(float64(n))
 }
 
 type packet struct {
@@ -60,18 +100,22 @@ type packet struct {
 type session struct {
 	owner        *Proxy
 	key          netip.AddrPort
-	clientAddr   *net.UDPAddr
+	clientAddr   netip.AddrPort
 	listenConn   *net.UDPConn
 	upstreamAddr *net.UDPAddr
 	upstreamConn *net.UDPConn
 	logger       *slog.Logger
 
-	incoming chan packet
 	toServer chan packet
 	toClient chan packet
 
 	toServerPipeline *impair.Pipeline
 	toClientPipeline *impair.Pipeline
+
+	// directTo* are set for unimpaired directions: the reading goroutine
+	// writes each datagram itself instead of queueing it for an apply loop.
+	directToServer bool
+	directToClient bool
 
 	lastSeen  atomic.Int64
 	closeOnce sync.Once
@@ -105,15 +149,18 @@ func New(opts Options) (*Proxy, error) {
 	}
 
 	return &Proxy{
-		listenConn:   opts.ListenConn,
-		upstreamAddr: opts.UpstreamAddr,
-		logger:       log,
-		idleTimeout:  idleTimeout,
-		dialUDP:      pickDialUDP(opts.DialUDP),
-		profile:      profile,
-		metrics:      opts.Metrics,
-		sessions:     make(map[netip.AddrPort]*session),
-		closed:       make(chan struct{}),
+		listenConn:    opts.ListenConn,
+		upstreamAddr:  opts.UpstreamAddr,
+		logger:        log,
+		idleTimeout:   idleTimeout,
+		dialUDP:       pickDialUDP(opts.DialUDP),
+		profile:       profile,
+		metrics:       opts.Metrics,
+		toServerStats: newDirectionStats(opts.Metrics, "to_server"),
+		toClientStats: newDirectionStats(opts.Metrics, "to_client"),
+		bufs:          make(chan []byte, bufFreeListSize),
+		sessions:      make(map[netip.AddrPort]*session),
+		closed:        make(chan struct{}),
 	}, nil
 }
 
@@ -130,7 +177,9 @@ func (p *Proxy) Serve(ctx context.Context) error {
 
 	buf := make([]byte, maxPacketSize)
 	for {
-		n, clientAddr, err := p.listenConn.ReadFromUDP(buf)
+		// ReadFromUDPAddrPort returns the source as a value; ReadFromUDP
+		// heap-allocates a *net.UDPAddr for every datagram.
+		n, clientAddr, err := p.listenConn.ReadFromUDPAddrPort(buf)
 		if err != nil {
 			if errors.Is(err, net.ErrClosed) || ctx.Err() != nil || p.isClosed() {
 				return nil
@@ -138,12 +187,7 @@ func (p *Proxy) Serve(ctx context.Context) error {
 			return fmt.Errorf("proxy: read client packet: %w", err)
 		}
 
-		key, err := udpAddrToAddrPort(clientAddr)
-		if err != nil {
-			p.logger.Warn("drop packet with unparseable client addr", "remote", clientAddr.String(), "error", err)
-			continue
-		}
-
+		key := clientKey(clientAddr)
 		sess, err := p.getOrCreateSession(key, clientAddr)
 		if err != nil {
 			p.logger.Warn("drop client packet: failed to create proxy session",
@@ -153,11 +197,15 @@ func (p *Proxy) Serve(ctx context.Context) error {
 			)
 			continue
 		}
-		if p.metrics != nil {
-			p.metrics.Packets.WithLabelValues("to_server").Inc()
-			p.metrics.Bytes.WithLabelValues("to_server").Add(float64(n))
+		p.toServerStats.observe(n)
+		if sess.directToServer {
+			// Unimpaired: write upstream from this goroutine. No copy, no
+			// channel hop, no wakeup of a second goroutine.
+			sess.touch()
+			sess.writeUpstream(buf[:n])
+			continue
 		}
-		if err := sess.enqueueIncoming(copyPacket(buf[:n])); err != nil {
+		if err := sess.enqueueIncoming(p.copyPacket(buf[:n])); err != nil {
 			if p.isClosed() {
 				return nil
 			}
@@ -195,7 +243,7 @@ func (p *Proxy) Close() error {
 	return closeErr
 }
 
-func (p *Proxy) getOrCreateSession(key netip.AddrPort, clientAddr *net.UDPAddr) (*session, error) {
+func (p *Proxy) getOrCreateSession(key netip.AddrPort, clientAddr netip.AddrPort) (*session, error) {
 	p.sessionsMu.Lock()
 	if sess, ok := p.sessions[key]; ok {
 		p.sessionsMu.Unlock()
@@ -225,16 +273,17 @@ func (p *Proxy) getOrCreateSession(key netip.AddrPort, clientAddr *net.UDPAddr) 
 	sess := &session{
 		owner:            p,
 		key:              key,
-		clientAddr:       cloneUDPAddr(clientAddr),
+		clientAddr:       clientAddr,
 		listenConn:       p.listenConn,
 		upstreamAddr:     p.upstreamAddr,
 		upstreamConn:     upstreamConn,
 		logger:           p.logger.With("client", key.String(), "upstream", p.upstreamAddr.String()),
-		incoming:         make(chan packet, queueDepth),
 		toServer:         make(chan packet, queueDepth),
 		toClient:         make(chan packet, queueDepth),
 		toServerPipeline: toServerPipeline,
 		toClientPipeline: toClientPipeline,
+		directToServer:   toServerPipeline.Passthrough(),
+		directToClient:   toClientPipeline.Passthrough(),
 		done:             make(chan struct{}),
 	}
 	if p.metrics != nil {
@@ -255,10 +304,13 @@ func (p *Proxy) getOrCreateSession(key netip.AddrPort, clientAddr *net.UDPAddr) 
 	p.sessions[key] = sess
 	p.sessionsMu.Unlock()
 
-	go sess.acceptLoop()
-	go sess.toServerLoop()
+	if !sess.directToServer {
+		go sess.toServerLoop()
+	}
 	go sess.returnReadLoop()
-	go sess.toClientLoop()
+	if !sess.directToClient {
+		go sess.toClientLoop()
+	}
 
 	p.logger.Info("opened proxy session", "client", key.String(), "upstream", p.upstreamAddr.String())
 	return sess, nil
@@ -303,27 +355,37 @@ func (p *Proxy) isClosed() bool {
 	}
 }
 
-func (s *session) acceptLoop() {
-	for {
-		select {
-		case <-s.done:
-			return
-		case pkt := <-s.incoming:
-			s.touch()
-			select {
-			case <-s.done:
-				return
-			case s.toServer <- pkt:
-			}
-		}
-	}
-}
-
 func (s *session) toServerLoop() {
 	s.applyLoop(s.toServer, s.toServerPipeline, func(data []byte) error {
 		_, err := s.upstreamConn.Write(data)
 		return err
 	}, "write to upstream failed")
+}
+
+// writeUpstream sends one datagram to the server, tearing the session down
+// on failure.
+func (s *session) writeUpstream(data []byte) bool {
+	if _, err := s.upstreamConn.Write(data); err != nil {
+		if !errors.Is(err, net.ErrClosed) {
+			s.logger.Warn("write to upstream failed", "error", err)
+		}
+		_ = s.owner.removeSession(s.key, s)
+		return false
+	}
+	return true
+}
+
+// writeClient sends one datagram back to the client, tearing the session
+// down on failure.
+func (s *session) writeClient(data []byte) bool {
+	if _, err := s.listenConn.WriteToUDPAddrPort(data, s.clientAddr); err != nil {
+		if !errors.Is(err, net.ErrClosed) {
+			s.logger.Warn("write to client failed", "error", err)
+		}
+		_ = s.owner.removeSession(s.key, s)
+		return false
+	}
+	return true
 }
 
 func (s *session) returnReadLoop() {
@@ -339,56 +401,82 @@ func (s *session) returnReadLoop() {
 		}
 
 		s.touch()
-		if s.owner.metrics != nil {
-			s.owner.metrics.Packets.WithLabelValues("to_client").Inc()
-			s.owner.metrics.Bytes.WithLabelValues("to_client").Add(float64(n))
+		s.owner.toClientStats.observe(n)
+		if s.directToClient {
+			if !s.writeClient(buf[:n]) {
+				return
+			}
+			continue
 		}
 		select {
 		case <-s.done:
 			return
-		case s.toClient <- packet{data: copyPacket(buf[:n])}:
+		case s.toClient <- packet{data: s.owner.copyPacket(buf[:n])}:
 		}
 	}
 }
 
 func (s *session) toClientLoop() {
 	s.applyLoop(s.toClient, s.toClientPipeline, func(data []byte) error {
-		_, err := s.listenConn.WriteToUDP(data, s.clientAddr)
+		_, err := s.listenConn.WriteToUDPAddrPort(data, s.clientAddr)
 		return err
 	}, "write to client failed")
 }
 
 func (s *session) applyLoop(input <-chan packet, pipeline *impair.Pipeline, write func([]byte) error, logMessage string) {
+	// Go 1.23+ timers never deliver stale values after Stop/Reset, so no
+	// channel draining is needed. The timer is only re-armed when the
+	// pipeline's next wake time actually changes, and the clock is read once
+	// per wake-up rather than once per step.
 	timer := time.NewTimer(time.Hour)
-	if !timer.Stop() {
-		select {
-		case <-timer.C:
-		default:
-		}
-	}
+	timer.Stop()
 	defer timer.Stop()
 
-	timerCh := (<-chan time.Time)(nil)
+	var (
+		ready [][]byte
+		armed time.Time
+		isSet bool
+		now   = time.Now()
+	)
 	for {
-		if !s.flushReady(pipeline, write, logMessage) {
+		if !s.flushReady(pipeline, &ready, now, write, logMessage) {
 			return
 		}
-		timerCh = resetTimer(timer, timerCh, pipeline)
+		next, ok := pipeline.NextWake()
+		switch {
+		case !ok:
+			if isSet {
+				timer.Stop()
+				isSet = false
+			}
+		case !isSet || !next.Equal(armed):
+			timer.Reset(max(next.Sub(now), 0))
+			armed, isSet = next, true
+		}
+		var timerCh <-chan time.Time
+		if isSet {
+			timerCh = timer.C
+		}
 
 		select {
 		case <-s.done:
-			pipeline.Flush(time.Now())
-			_ = s.flushReady(pipeline, write, logMessage)
+			now = time.Now()
+			pipeline.Flush(now)
+			_ = s.flushReady(pipeline, &ready, now, write, logMessage)
 			return
 		case pkt := <-input:
-			pipeline.Enqueue(time.Now(), pkt.data)
+			now = time.Now()
+			pipeline.Enqueue(now, pkt.data)
 		case <-timerCh:
+			isSet = false
+			now = time.Now()
 		}
 	}
 }
 
-func (s *session) flushReady(pipeline *impair.Pipeline, write func([]byte) error, logMessage string) bool {
-	for _, data := range pipeline.ReleaseReady(time.Now()) {
+func (s *session) flushReady(pipeline *impair.Pipeline, ready *[][]byte, now time.Time, write func([]byte) error, logMessage string) bool {
+	*ready = pipeline.AppendReady((*ready)[:0], now)
+	for i, data := range *ready {
 		if err := write(data); err != nil {
 			if !errors.Is(err, net.ErrClosed) {
 				s.logger.Warn(logMessage, "error", err)
@@ -397,40 +485,22 @@ func (s *session) flushReady(pipeline *impair.Pipeline, write func([]byte) error
 			return false
 		}
 		s.touch()
+		s.owner.recyclePacket(data)
+		(*ready)[i] = nil
 	}
 	return true
 }
 
-func resetTimer(timer *time.Timer, current <-chan time.Time, pipeline *impair.Pipeline) <-chan time.Time {
-	next, ok := pipeline.NextWake()
-	if !ok {
-		if current != nil && !timer.Stop() {
-			select {
-			case <-timer.C:
-			default:
-			}
-		}
-		return nil
-	}
-	if current != nil && !timer.Stop() {
-		select {
-		case <-timer.C:
-		default:
-		}
-	}
-	delay := time.Until(next)
-	if delay < 0 {
-		delay = 0
-	}
-	timer.Reset(delay)
-	return timer.C
-}
-
+// enqueueIncoming hands a client packet straight to the session's to-server
+// impairment loop. (It used to pass through a separate accept goroutine whose
+// only job was touch(); that cost an extra channel hop and goroutine wakeup
+// per packet.)
 func (s *session) enqueueIncoming(pkt []byte) error {
 	select {
 	case <-s.done:
 		return os.ErrClosed
-	case s.incoming <- packet{data: pkt}:
+	case s.toServer <- packet{data: pkt}:
+		s.touch()
 		return nil
 	default:
 		return errSessionQueueFull
@@ -469,37 +539,40 @@ func (s *session) idleFor() time.Duration {
 	return time.Since(last)
 }
 
-func udpAddrToAddrPort(addr *net.UDPAddr) (netip.AddrPort, error) {
-	if addr == nil {
-		return netip.AddrPort{}, fmt.Errorf("nil UDP addr")
-	}
-	ip, ok := netip.AddrFromSlice(addr.IP)
-	if !ok {
-		return netip.AddrPort{}, fmt.Errorf("invalid IP %v", addr.IP)
-	}
-	if addr.Zone != "" {
-		ip = ip.WithZone(addr.Zone)
-	}
-	return netip.AddrPortFrom(ip.Unmap(), uint16(addr.Port)), nil
+// clientKey normalizes a client address for the session table so that an
+// IPv4 client seen through a dual-stack socket (::ffff:a.b.c.d) and the same
+// client seen as plain IPv4 share one session. Zones are preserved.
+func clientKey(addr netip.AddrPort) netip.AddrPort {
+	return netip.AddrPortFrom(addr.Addr().Unmap(), addr.Port())
 }
 
-func cloneUDPAddr(addr *net.UDPAddr) *net.UDPAddr {
-	if addr == nil {
-		return nil
+// copyPacket copies a datagram out of a read buffer, reusing a recycled
+// buffer when one is available.
+func (p *Proxy) copyPacket(src []byte) []byte {
+	if len(src) <= pooledBufSize {
+		select {
+		case buf := <-p.bufs:
+			return append(buf[:0], src...)
+		default:
+			buf := make([]byte, len(src), pooledBufSize)
+			copy(buf, src)
+			return buf
+		}
 	}
-	ip := make(net.IP, len(addr.IP))
-	copy(ip, addr.IP)
-	return &net.UDPAddr{
-		IP:   ip,
-		Port: addr.Port,
-		Zone: addr.Zone,
-	}
-}
-
-func copyPacket(src []byte) []byte {
 	dst := make([]byte, len(src))
 	copy(dst, src)
 	return dst
+}
+
+// recyclePacket returns a written packet's buffer to the free list.
+func (p *Proxy) recyclePacket(buf []byte) {
+	if cap(buf) != pooledBufSize {
+		return
+	}
+	select {
+	case p.bufs <- buf:
+	default:
+	}
 }
 
 func pickDialUDP(fn func(network string, laddr, raddr *net.UDPAddr) (*net.UDPConn, error)) func(network string, laddr, raddr *net.UDPAddr) (*net.UDPConn, error) {
@@ -509,9 +582,13 @@ func pickDialUDP(fn func(network string, laddr, raddr *net.UDPAddr) (*net.UDPCon
 	return net.DialUDP
 }
 
+// sessionSeed derives a per-session, per-direction RNG seed: FNV-1a over
+// key.String(), a zero byte and direction, XORed with the profile seed. The
+// key is formatted into a stack buffer so no string is allocated.
 func sessionSeed(base int64, key netip.AddrPort, direction string) int64 {
+	var buf [64]byte // longest form: [ipv6%zone]:65535; AppendTo grows if needed
 	hasher := fnv.New64a()
-	_, _ = hasher.Write([]byte(key.String()))
+	_, _ = hasher.Write(key.AppendTo(buf[:0]))
 	_, _ = hasher.Write([]byte{0})
 	_, _ = hasher.Write([]byte(direction))
 	return int64(hasher.Sum64() ^ uint64(base))
@@ -521,19 +598,19 @@ func (p *Proxy) pipelineHooks(direction string) impair.Hooks {
 	if p.metrics == nil {
 		return impair.Hooks{}
 	}
+	// Resolve the labelled children once per session rather than on every
+	// impaired packet.
+	drops := p.metrics.Drops.WithLabelValues(direction)
+	duplicates := p.metrics.Duplicates.WithLabelValues(direction)
+	reorders := p.metrics.Reorders.WithLabelValues(direction)
+	delay := p.metrics.EnforcedDelay.WithLabelValues(direction)
 	return impair.Hooks{
-		OnDrop: func() {
-			p.metrics.Drops.WithLabelValues(direction).Inc()
-		},
-		OnDuplicate: func() {
-			p.metrics.Duplicates.WithLabelValues(direction).Inc()
-		},
-		OnReorder: func() {
-			p.metrics.Reorders.WithLabelValues(direction).Inc()
-		},
-		OnDelay: func(delay time.Duration) {
-			if delay > 0 {
-				p.metrics.EnforcedDelay.WithLabelValues(direction).Observe(delay.Seconds())
+		OnDrop:      drops.Inc,
+		OnDuplicate: duplicates.Inc,
+		OnReorder:   reorders.Inc,
+		OnDelay: func(d time.Duration) {
+			if d > 0 {
+				delay.Observe(d.Seconds())
 			}
 		},
 	}

@@ -27,8 +27,8 @@ type Session struct {
 	clientID string
 	logger   *slog.Logger
 
-	outDatagram chan wire.Frame
-	outStream   chan wire.Frame
+	outDatagram chan outboundDatagram
+	outStream   chan outboundStream
 
 	subsMu sync.Mutex
 	subs   map[string]struct{}
@@ -51,8 +51,8 @@ func (b *Broker) HandleRequest(w http.ResponseWriter, r *http.Request, server *w
 		wt:          sess,
 		clientID:    clientID,
 		logger:      b.logger.With("client_id", clientID, "remote", sess.RemoteAddr().String()),
-		outDatagram: make(chan wire.Frame, outDatagramDepth),
-		outStream:   make(chan wire.Frame, outStreamDepth),
+		outDatagram: make(chan outboundDatagram, outDatagramDepth),
+		outStream:   make(chan outboundStream, outStreamDepth),
 		subs:        make(map[string]struct{}),
 	}
 	bs.serve()
@@ -90,9 +90,7 @@ func (s *Session) readControl(str *webtransport.Stream) {
 			s.logger.Warn("read control frame failed", "error", err)
 			return
 		}
-		if s.broker.metrics != nil {
-			s.broker.metrics.Streams.WithLabelValues("control", "in").Inc()
-		}
+		inc(s.broker.stats.controlIn)
 		switch frame.Kind {
 		case wire.KindSub:
 			s.subscribe(frame.Topic)
@@ -122,7 +120,9 @@ func (s *Session) datagramReader() {
 			s.logger.Warn("drop oversized incoming datagram", "bytes", len(data))
 			continue
 		}
-		frame, err := wire.Decode(data)
+		// quic-go hands each received datagram over in a fresh buffer, so the
+		// frame may alias it instead of copying the payload.
+		frame, err := wire.DecodeOwned(data)
 		if err != nil {
 			if s.broker.metrics != nil {
 				s.broker.metrics.PubSubDrops.WithLabelValues("wt_datagram", "", "incoming_invalid").Inc()
@@ -141,33 +141,36 @@ func (s *Session) datagramReader() {
 	}
 }
 
+// outboundDatagram is a publish already encoded by Broker.Publish. data is
+// shared, read-only, by every subscriber of the publish (http3 copies it
+// into its own packet buffer inside SendDatagram).
+type outboundDatagram struct {
+	topic      string
+	data       []byte
+	payloadLen int
+}
+
 func (s *Session) datagramWriter() {
 	for {
 		select {
 		case <-s.sessionContext().Done():
 			return
-		case frame := <-s.outDatagram:
-			data, err := wire.Encode(frame)
-			if err != nil {
-				s.logger.Warn("encode datagram failed", "error", err)
-				continue
-			}
-			if len(data) > maxDatagramBytes {
-				if s.broker.metrics != nil {
-					s.broker.metrics.PubSubDrops.WithLabelValues("wt_datagram", frame.Topic, "outgoing_oversize").Inc()
-				}
-				s.logger.Warn("drop oversized outgoing datagram", "topic", frame.Topic, "bytes", len(data))
-				continue
-			}
-			if err := s.wt.SendDatagram(data); err != nil {
-				s.logger.Warn("send datagram failed", "topic", frame.Topic, "error", err)
+		case item := <-s.outDatagram:
+			if err := s.wt.SendDatagram(item.data); err != nil {
+				s.logger.Warn("send datagram failed", "topic", item.topic, "error", err)
 				return
 			}
-			if s.broker.metrics != nil {
-				s.broker.metrics.Bytes.WithLabelValues("wt_datagram", "out").Add(float64(len(frame.Payload)))
-			}
+			addBytes(s.broker.stats.datagramOut, item.payloadLen)
 		}
 	}
+}
+
+// outboundStream is a stream-surface publish already framed (length prefix
+// included) by Broker.Publish and shared read-only by every subscriber.
+type outboundStream struct {
+	topic      string
+	data       []byte
+	payloadLen int
 }
 
 func (s *Session) streamWriter() {
@@ -175,25 +178,21 @@ func (s *Session) streamWriter() {
 		select {
 		case <-s.sessionContext().Done():
 			return
-		case frame := <-s.outStream:
+		case item := <-s.outStream:
 			str, err := s.wt.OpenUniStreamSync(s.sessionContext())
 			if err != nil {
-				s.logger.Warn("open uni stream failed", "topic", frame.Topic, "error", err)
+				s.logger.Warn("open uni stream failed", "topic", item.topic, "error", err)
 				return
 			}
-			if s.broker.metrics != nil {
-				s.broker.metrics.Streams.WithLabelValues("delivery", "out").Inc()
-			}
-			if err := wire.WriteStreamFrame(str, frame); err != nil {
-				s.logger.Warn("write uni stream frame failed", "topic", frame.Topic, "error", err)
+			inc(s.broker.stats.deliveryOut)
+			if _, err := str.Write(item.data); err != nil {
+				s.logger.Warn("write uni stream frame failed", "topic", item.topic, "error", err)
 				_ = str.Close()
 				continue
 			}
-			if s.broker.metrics != nil {
-				s.broker.metrics.Bytes.WithLabelValues("wt_stream", "out").Add(float64(len(frame.Payload)))
-			}
+			addBytes(s.broker.stats.streamOut, item.payloadLen)
 			if err := str.Close(); err != nil {
-				s.logger.Warn("close uni stream failed", "topic", frame.Topic, "error", err)
+				s.logger.Warn("close uni stream failed", "topic", item.topic, "error", err)
 			}
 		}
 	}
@@ -226,9 +225,9 @@ func (s *Session) cleanup() {
 	s.logger.Info("pubsub session closed")
 }
 
-func (s *Session) enqueueDatagram(frame wire.Frame) {
+func (s *Session) enqueueDatagram(item outboundDatagram) {
 	select {
-	case s.outDatagram <- frame:
+	case s.outDatagram <- item:
 		return
 	default:
 		select {
@@ -236,15 +235,15 @@ func (s *Session) enqueueDatagram(frame wire.Frame) {
 		default:
 		}
 		select {
-		case s.outDatagram <- frame:
+		case s.outDatagram <- item:
 		case <-s.sessionContext().Done():
 		}
 	}
 }
 
-func (s *Session) enqueueStream(frame wire.Frame) {
+func (s *Session) enqueueStream(item outboundStream) {
 	select {
-	case s.outStream <- frame:
+	case s.outStream <- item:
 	case <-s.sessionContext().Done():
 	}
 }

@@ -6,13 +6,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -21,6 +24,44 @@ type Handler struct {
 	Logger          *slog.Logger
 	MaxStorageBytes int64
 	OnStored        func(Response)
+	// Usage, when set, tracks the bytes stored in Dir across requests so the
+	// storage cap can be enforced without listing and stat-ing every file on
+	// every upload. Nil keeps the scan-per-upload behaviour.
+	Usage *Usage
+}
+
+// rescanEvery bounds drift in Usage's running total (from concurrent
+// overwrites of one name, or files changed outside the handler): every
+// rescanEvery-th upload re-measures the directory even when under the cap.
+const rescanEvery = 64
+
+// Usage is a running estimate of the bytes stored in an upload directory.
+// The zero value is ready to use; the first upload measures the directory.
+type Usage struct {
+	mu        sync.Mutex
+	bytes     int64
+	known     bool
+	sinceScan int
+}
+
+// account adds delta bytes and reports whether the directory must be
+// re-measured and pruned. It must be followed by settle when it returns true.
+func (u *Usage) account(delta, maxBytes int64) (scan bool) {
+	u.mu.Lock()
+	if u.known && u.sinceScan < rescanEvery && u.bytes+delta <= maxBytes {
+		u.bytes += delta
+		u.sinceScan++
+		u.mu.Unlock()
+		return false
+	}
+	return true // u.mu stays held until settle
+}
+
+// settle records a fresh measurement and releases the lock taken by
+// account. Holding it across the prune also keeps prunes from racing.
+func (u *Usage) settle(measured int64, ok bool) {
+	u.bytes, u.known, u.sinceScan = measured, ok, 0
+	u.mu.Unlock()
 }
 
 type Response struct {
@@ -44,19 +85,19 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if err := os.MkdirAll(h.Dir, 0o755); err != nil {
-		http.Error(w, fmt.Sprintf("create upload dir: %v", err), http.StatusInternalServerError)
-		return
-	}
-
 	start := time.Now()
 	target := filepath.Join(h.Dir, name)
 	tmpDir := filepath.Join(h.Dir, ".tmp")
-	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
-		http.Error(w, fmt.Sprintf("create upload temp dir: %v", err), http.StatusInternalServerError)
-		return
-	}
+	// Optimistically create the temp file and only create the directories
+	// when they are missing, instead of two MkdirAll stat calls per upload.
 	tmp, err := os.CreateTemp(tmpDir, name+".*")
+	if errors.Is(err, fs.ErrNotExist) {
+		if err := os.MkdirAll(tmpDir, 0o755); err != nil {
+			http.Error(w, fmt.Sprintf("create upload temp dir: %v", err), http.StatusInternalServerError)
+			return
+		}
+		tmp, err = os.CreateTemp(tmpDir, name+".*")
+	}
 	if err != nil {
 		http.Error(w, fmt.Sprintf("create temp file: %v", err), http.StatusInternalServerError)
 		return
@@ -75,7 +116,7 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h.MaxStorageBytes > 0 {
 		body = http.MaxBytesReader(w, r.Body, h.MaxStorageBytes)
 	}
-	written, err := io.Copy(io.MultiWriter(tmp, hasher), body)
+	written, err := copyAndHash(tmp, hasher, body)
 	if err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
@@ -89,14 +130,23 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("close temp file: %v", err), http.StatusInternalServerError)
 		return
 	}
+	var replaced int64
+	if h.Usage != nil {
+		if info, err := os.Lstat(target); err == nil && info.Mode().IsRegular() {
+			replaced = info.Size()
+		}
+	}
 	if err := os.Rename(tmpPath, target); err != nil {
 		http.Error(w, fmt.Sprintf("persist upload: %v", err), http.StatusInternalServerError)
 		return
 	}
 	cleanupTemp = false
 
-	if h.MaxStorageBytes > 0 {
+	if h.MaxStorageBytes > 0 && (h.Usage == nil || h.Usage.account(written-replaced, h.MaxStorageBytes)) {
 		pruned, err := PruneDir(h.Dir, h.MaxStorageBytes, target)
+		if h.Usage != nil {
+			h.Usage.settle(pruned.RemainingBytes, err == nil)
+		}
 		if err != nil {
 			http.Error(w, fmt.Sprintf("prune upload storage: %v", err), http.StatusInternalServerError)
 			return
@@ -137,6 +187,38 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// copyBufSize is large enough that a multi-MiB upload is written to disk in
+// a handful of syscalls rather than in io.Copy's default 32 KiB steps.
+const copyBufSize = 256 << 10
+
+var copyBufPool = sync.Pool{New: func() any { return new([copyBufSize]byte) }}
+
+// copyAndHash streams src into dst and h with a pooled buffer. It replaces
+// io.Copy(io.MultiWriter(dst, h), src), which allocated a fresh 32 KiB buffer
+// per request because a MultiWriter offers no ReaderFrom fast path.
+func copyAndHash(dst io.Writer, h hash.Hash, src io.Reader) (int64, error) {
+	buf := copyBufPool.Get().(*[copyBufSize]byte)
+	defer copyBufPool.Put(buf)
+
+	var written int64
+	for {
+		n, rerr := src.Read(buf[:])
+		if n > 0 {
+			h.Write(buf[:n]) // hash.Hash.Write never returns an error
+			if _, werr := dst.Write(buf[:n]); werr != nil {
+				return written, werr
+			}
+			written += int64(n)
+		}
+		if rerr == io.EOF {
+			return written, nil
+		}
+		if rerr != nil {
+			return written, rerr
+		}
+	}
+}
+
 func sanitizeFilename(name string) (string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -147,6 +229,12 @@ func sanitizeFilename(name string) (string, error) {
 	}
 	if name == "." || name == ".." {
 		return "", fmt.Errorf("upload name must not be %q", name)
+	}
+
+	// Fast path: names that are already safe (the normal case) are returned
+	// as-is without building a new string.
+	if safeFilename(name) {
+		return name, nil
 	}
 
 	var b strings.Builder
@@ -169,6 +257,19 @@ func sanitizeFilename(name string) (string, error) {
 		return "", fmt.Errorf("upload name %q has no safe filename content", name)
 	}
 	return safe, nil
+}
+
+func safeFilename(name string) bool {
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case c == '.', c == '-', c == '_':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 type PruneResult struct {
