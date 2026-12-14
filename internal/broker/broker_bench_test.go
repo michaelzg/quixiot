@@ -114,3 +114,46 @@ func processCPU() time.Duration {
 	_ = syscall.Getrusage(syscall.RUSAGE_SELF, &ru)
 	return time.Duration(ru.Utime.Nano() + ru.Stime.Nano())
 }
+
+// BenchmarkPublishStream64Subs fans a command (stream surface) out to 64
+// subscribers whose writers do what streamWriter does with each item.
+func BenchmarkPublishStream64Subs(b *testing.B) {
+	br := New(slog.New(slog.NewTextHandler(io.Discard, nil)), metrics.NewServer())
+	var wg sync.WaitGroup
+	sessions := make([]*Session, 64)
+	for i := range sessions {
+		s := &Session{
+			broker:      br,
+			outDatagram: make(chan outboundDatagram, outDatagramDepth),
+			outStream:   make(chan wire.Frame, outStreamDepth),
+			subs:        make(map[string]struct{}),
+		}
+		sessions[i] = s
+		br.subscribe(s, "fleet/commands")
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for item := range s.outStream {
+				_ = writeStreamItem(io.Discard, item)
+			}
+		}()
+	}
+	frame := wire.Frame{Kind: wire.KindPub, Topic: "fleet/commands", Payload: make([]byte, 64)}
+	b.ReportAllocs()
+	cpuStart := processCPU()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		br.Publish(frame, SurfaceStream)
+	}
+	b.StopTimer()
+	b.ReportMetric(float64(processCPU()-cpuStart)/float64(b.N), "cpu-ns/op")
+	for _, s := range sessions {
+		close(s.outStream)
+	}
+	wg.Wait()
+}
+
+// writeStreamItem is what streamWriter does to a queued item on its stream.
+func writeStreamItem(w io.Writer, frame wire.Frame) error {
+	return wire.WriteStreamFrame(w, frame)
+}
