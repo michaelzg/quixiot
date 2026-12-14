@@ -2,6 +2,7 @@ package impair
 
 import (
 	"fmt"
+	"math"
 	"math/rand"
 	"time"
 )
@@ -26,14 +27,22 @@ type Profile struct {
 }
 
 type Pipeline struct {
-	cfg            DirectionConfig
-	rng            *rand.Rand
-	hooks          Hooks
-	queue          packetHeap
-	held           heldPacket
-	hasHeld        bool
-	nextSeq        uint64
-	bandwidthReady time.Time
+	cfg     DirectionConfig
+	rng     *rand.Rand
+	hooks   Hooks
+	queue   packetHeap
+	held    heldPacket
+	hasHeld bool
+	nextSeq uint64
+
+	// Times are kept internally as nanosecond offsets from epoch (the first
+	// time the pipeline sees). Integer compares are cheaper than time.Time
+	// compares in the heap, and the heap entries shrink by 16 bytes.
+	// time.Time.Sub uses the monotonic clock when both readings carry one,
+	// so offsets are immune to wall-clock steps.
+	epoch          time.Time
+	epochSet       bool
+	bandwidthReady int64
 }
 
 type Hooks struct {
@@ -45,12 +54,12 @@ type Hooks struct {
 
 type heldPacket struct {
 	data      []byte
-	releaseAt time.Time
+	releaseAt int64
 }
 
 type scheduledPacket struct {
 	data      []byte
-	releaseAt time.Time
+	releaseAt int64
 	seq       uint64
 }
 
@@ -113,17 +122,32 @@ func NewPipelineWithHooks(cfg DirectionConfig, seed int64, hooks Hooks) (*Pipeli
 		return nil, err
 	}
 	return &Pipeline{
-		cfg:   cfg,
-		rng:   rand.New(rand.NewSource(seed)),
-		hooks: hooks,
+		cfg:            cfg,
+		rng:            rand.New(rand.NewSource(seed)),
+		hooks:          hooks,
+		bandwidthReady: math.MinInt64,
 	}, nil
+}
+
+// offset converts t to nanoseconds since the pipeline epoch.
+func (p *Pipeline) offset(t time.Time) int64 {
+	if !p.epochSet {
+		p.epoch = t
+		p.epochSet = true
+	}
+	return int64(t.Sub(p.epoch))
+}
+
+func (p *Pipeline) timeAt(offset int64) time.Time {
+	return p.epoch.Add(time.Duration(offset))
 }
 
 func (p *Pipeline) Enqueue(now time.Time, data []byte) {
 	if p == nil {
 		return
 	}
-	p.flushExpiredHeld(now)
+	nowOff := p.offset(now)
+	p.flushExpiredHeld(nowOff)
 	if p.roll(p.cfg.DropProbability) {
 		if p.hooks.OnDrop != nil {
 			p.hooks.OnDrop()
@@ -139,7 +163,7 @@ func (p *Pipeline) Enqueue(now time.Time, data []byte) {
 		}
 	}
 	for range copies {
-		p.enqueueCopy(now, data)
+		p.enqueueCopy(nowOff, data)
 	}
 }
 
@@ -147,27 +171,23 @@ func (p *Pipeline) Flush(now time.Time) {
 	if p == nil || !p.hasHeld {
 		return
 	}
-	p.schedule(now, p.takeHeld().data)
+	p.schedule(p.offset(now), p.takeHeld().data)
 }
 
 func (p *Pipeline) NextWake() (time.Time, bool) {
 	if p == nil {
 		return time.Time{}, false
 	}
-	var next time.Time
-	if p.hasHeld {
-		next = p.held.releaseAt
-	}
-	if len(p.queue) > 0 {
-		queued := p.queue[0].releaseAt
-		if next.IsZero() || queued.Before(next) {
-			next = queued
-		}
-	}
-	if next.IsZero() {
+	switch {
+	case p.hasHeld && len(p.queue) > 0:
+		return p.timeAt(min(p.held.releaseAt, p.queue[0].releaseAt)), true
+	case p.hasHeld:
+		return p.timeAt(p.held.releaseAt), true
+	case len(p.queue) > 0:
+		return p.timeAt(p.queue[0].releaseAt), true
+	default:
 		return time.Time{}, false
 	}
-	return next, true
 }
 
 func (p *Pipeline) ReleaseReady(now time.Time) [][]byte {
@@ -181,12 +201,12 @@ func (p *Pipeline) AppendReady(dst [][]byte, now time.Time) [][]byte {
 	if p == nil {
 		return dst
 	}
-	p.flushExpiredHeld(now)
+	nowOff := p.offset(now)
+	p.flushExpiredHeld(nowOff)
 
 	ready := dst
 	for len(p.queue) > 0 {
-		next := p.queue[0]
-		if next.releaseAt.After(now) {
+		if p.queue[0].releaseAt > nowOff {
 			break
 		}
 		ready = append(ready, p.queue.pop().data)
@@ -194,14 +214,14 @@ func (p *Pipeline) AppendReady(dst [][]byte, now time.Time) [][]byte {
 	return ready
 }
 
-func (p *Pipeline) enqueueCopy(now time.Time, data []byte) {
+func (p *Pipeline) enqueueCopy(now int64, data []byte) {
 	if !p.hasHeld && p.roll(p.cfg.ReorderProbability) {
 		if p.hooks.OnReorder != nil {
 			p.hooks.OnReorder()
 		}
 		p.held = heldPacket{
 			data:      data,
-			releaseAt: now.Add(p.reorderHold()),
+			releaseAt: now + int64(p.reorderHold()),
 		}
 		p.hasHeld = true
 		return
@@ -214,8 +234,8 @@ func (p *Pipeline) enqueueCopy(now time.Time, data []byte) {
 	p.schedule(now, data)
 }
 
-func (p *Pipeline) flushExpiredHeld(now time.Time) {
-	if !p.hasHeld || p.held.releaseAt.After(now) {
+func (p *Pipeline) flushExpiredHeld(now int64) {
+	if !p.hasHeld || p.held.releaseAt > now {
 		return
 	}
 	held := p.takeHeld()
@@ -231,23 +251,18 @@ func (p *Pipeline) takeHeld() heldPacket {
 	return held
 }
 
-func (p *Pipeline) schedule(now time.Time, data []byte) {
-	releaseAt := now
-	if p.cfg.Latency > 0 {
-		releaseAt = releaseAt.Add(p.cfg.Latency)
-	}
+func (p *Pipeline) schedule(now int64, data []byte) {
+	releaseAt := now + int64(p.cfg.Latency)
 	if p.cfg.Jitter > 0 {
-		releaseAt = releaseAt.Add(time.Duration(p.rng.Int63n(int64(p.cfg.Jitter) + 1)))
+		releaseAt += p.rng.Int63n(int64(p.cfg.Jitter) + 1)
 	}
 	if p.cfg.BandwidthBytesPerSec > 0 {
-		if p.bandwidthReady.After(releaseAt) {
-			releaseAt = p.bandwidthReady
-		}
-		releaseAt = releaseAt.Add(transmitDuration(len(data), p.cfg.BandwidthBytesPerSec))
+		releaseAt = max(releaseAt, p.bandwidthReady)
+		releaseAt += int64(transmitDuration(len(data), p.cfg.BandwidthBytesPerSec))
 		p.bandwidthReady = releaseAt
 	}
 	if p.hooks.OnDelay != nil {
-		p.hooks.OnDelay(releaseAt.Sub(now))
+		p.hooks.OnDelay(time.Duration(releaseAt - now))
 	}
 
 	p.queue.push(scheduledPacket{
@@ -292,10 +307,10 @@ func transmitDuration(size int, bytesPerSecond int64) time.Duration {
 // rather than built on container/heap so that push/pop do not box every
 // scheduledPacket into an interface (one heap allocation per packet).
 func (h packetHeap) less(i, j int) bool {
-	if h[i].releaseAt.Equal(h[j].releaseAt) {
+	if h[i].releaseAt == h[j].releaseAt {
 		return h[i].seq < h[j].seq
 	}
-	return h[i].releaseAt.Before(h[j].releaseAt)
+	return h[i].releaseAt < h[j].releaseAt
 }
 
 func (h *packetHeap) push(item scheduledPacket) {
