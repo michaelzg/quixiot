@@ -90,9 +90,7 @@ func (s *Session) readControl(str *webtransport.Stream) {
 			s.logger.Warn("read control frame failed", "error", err)
 			return
 		}
-		if s.broker.metrics != nil {
-			s.broker.metrics.Streams.WithLabelValues("control", "in").Inc()
-		}
+		inc(s.broker.stats.controlIn)
 		switch frame.Kind {
 		case wire.KindSub:
 			s.subscribe(frame.Topic)
@@ -165,9 +163,7 @@ func (s *Session) datagramWriter() {
 				s.logger.Warn("send datagram failed", "topic", frame.Topic, "error", err)
 				return
 			}
-			if s.broker.metrics != nil {
-				s.broker.metrics.Bytes.WithLabelValues("wt_datagram", "out").Add(float64(len(frame.Payload)))
-			}
+			addBytes(s.broker.stats.datagramOut, len(frame.Payload))
 		}
 	}
 }
@@ -183,17 +179,13 @@ func (s *Session) streamWriter() {
 				s.logger.Warn("open uni stream failed", "topic", frame.Topic, "error", err)
 				return
 			}
-			if s.broker.metrics != nil {
-				s.broker.metrics.Streams.WithLabelValues("delivery", "out").Inc()
-			}
+			inc(s.broker.stats.deliveryOut)
 			if err := wire.WriteStreamFrame(str, frame); err != nil {
 				s.logger.Warn("write uni stream frame failed", "topic", frame.Topic, "error", err)
 				_ = str.Close()
 				continue
 			}
-			if s.broker.metrics != nil {
-				s.broker.metrics.Bytes.WithLabelValues("wt_stream", "out").Add(float64(len(frame.Payload)))
-			}
+			addBytes(s.broker.stats.streamOut, len(frame.Payload))
 			if err := str.Close(); err != nil {
 				s.logger.Warn("close uni stream failed", "topic", frame.Topic, "error", err)
 			}

@@ -4,6 +4,8 @@ import (
 	"log/slog"
 	"sync"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"quixiot/internal/metrics"
 	"quixiot/internal/wire"
 )
@@ -18,6 +20,7 @@ const (
 type Broker struct {
 	logger  *slog.Logger
 	metrics *metrics.ServerMetrics
+	stats   brokerStats
 
 	mu     sync.RWMutex
 	topics map[string]map[*Session]struct{}
@@ -30,13 +33,56 @@ func New(log *slog.Logger, m *metrics.ServerMetrics) *Broker {
 	return &Broker{
 		logger:  log,
 		metrics: m,
+		stats:   newBrokerStats(m),
 		topics:  make(map[string]map[*Session]struct{}),
 	}
 }
 
+// brokerStats holds metric children resolved once at construction, so the
+// per-message path does not hash label values and lock the vec each time.
+// Every field is nil when metrics are disabled.
+type brokerStats struct {
+	datagramIn, datagramOut prometheus.Counter
+	streamIn, streamOut     prometheus.Counter
+	controlIn, deliveryOut  prometheus.Counter
+}
+
+func newBrokerStats(m *metrics.ServerMetrics) brokerStats {
+	if m == nil {
+		return brokerStats{}
+	}
+	return brokerStats{
+		datagramIn:  m.Bytes.WithLabelValues("wt_datagram", "in"),
+		datagramOut: m.Bytes.WithLabelValues("wt_datagram", "out"),
+		streamIn:    m.Bytes.WithLabelValues("wt_stream", "in"),
+		streamOut:   m.Bytes.WithLabelValues("wt_stream", "out"),
+		controlIn:   m.Streams.WithLabelValues("control", "in"),
+		deliveryOut: m.Streams.WithLabelValues("delivery", "out"),
+	}
+}
+
+func addBytes(c prometheus.Counter, n int) {
+	if c != nil {
+		c.Add(float64(n))
+	}
+}
+
+func inc(c prometheus.Counter) {
+	if c != nil {
+		c.Inc()
+	}
+}
+
 func (b *Broker) Publish(frame wire.Frame, surface Surface) {
-	if b.metrics != nil {
-		b.metrics.Bytes.WithLabelValues(string(surfaceLabel(surface)), "in").Add(float64(len(frame.Payload)))
+	switch surface {
+	case SurfaceDatagram:
+		addBytes(b.stats.datagramIn, len(frame.Payload))
+	case SurfaceStream:
+		addBytes(b.stats.streamIn, len(frame.Payload))
+	default:
+		if b.metrics != nil {
+			b.metrics.Bytes.WithLabelValues(surfaceLabel(surface), "in").Add(float64(len(frame.Payload)))
+		}
 	}
 	b.mu.RLock()
 	subscribers := make([]*Session, 0, len(b.topics[frame.Topic]))
