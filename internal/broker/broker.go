@@ -93,13 +93,33 @@ func (b *Broker) Publish(frame wire.Frame, surface Surface) {
 	subscribers := b.topics[frame.Topic]
 	b.mu.RUnlock()
 
-	for _, sess := range subscribers {
-		switch surface {
-		case SurfaceDatagram:
-			sess.enqueueDatagram(frame)
-		default:
+	if len(subscribers) == 0 {
+		return
+	}
+	if surface != SurfaceDatagram {
+		for _, sess := range subscribers {
 			sess.enqueueStream(frame)
 		}
+		return
+	}
+
+	// Encode once and fan the same bytes out, instead of every subscriber's
+	// writer re-encoding an identical frame.
+	data, err := wire.Encode(frame)
+	if err != nil {
+		b.logger.Warn("encode datagram failed", "topic", frame.Topic, "error", err)
+		return
+	}
+	if len(data) > maxDatagramBytes {
+		if b.metrics != nil {
+			b.metrics.PubSubDrops.WithLabelValues("wt_datagram", frame.Topic, "outgoing_oversize").Add(float64(len(subscribers)))
+		}
+		b.logger.Warn("drop oversized outgoing datagram", "topic", frame.Topic, "bytes", len(data), "subscribers", len(subscribers))
+		return
+	}
+	item := outboundDatagram{topic: frame.Topic, data: data, payloadLen: len(frame.Payload)}
+	for _, sess := range subscribers {
+		sess.enqueueDatagram(item)
 	}
 }
 

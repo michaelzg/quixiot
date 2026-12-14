@@ -27,7 +27,7 @@ type Session struct {
 	clientID string
 	logger   *slog.Logger
 
-	outDatagram chan wire.Frame
+	outDatagram chan outboundDatagram
 	outStream   chan wire.Frame
 
 	subsMu sync.Mutex
@@ -51,7 +51,7 @@ func (b *Broker) HandleRequest(w http.ResponseWriter, r *http.Request, server *w
 		wt:          sess,
 		clientID:    clientID,
 		logger:      b.logger.With("client_id", clientID, "remote", sess.RemoteAddr().String()),
-		outDatagram: make(chan wire.Frame, outDatagramDepth),
+		outDatagram: make(chan outboundDatagram, outDatagramDepth),
 		outStream:   make(chan wire.Frame, outStreamDepth),
 		subs:        make(map[string]struct{}),
 	}
@@ -141,29 +141,26 @@ func (s *Session) datagramReader() {
 	}
 }
 
+// outboundDatagram is a publish already encoded by Broker.Publish. data is
+// shared, read-only, by every subscriber of the publish (http3 copies it
+// into its own packet buffer inside SendDatagram).
+type outboundDatagram struct {
+	topic      string
+	data       []byte
+	payloadLen int
+}
+
 func (s *Session) datagramWriter() {
 	for {
 		select {
 		case <-s.sessionContext().Done():
 			return
-		case frame := <-s.outDatagram:
-			data, err := wire.Encode(frame)
-			if err != nil {
-				s.logger.Warn("encode datagram failed", "error", err)
-				continue
-			}
-			if len(data) > maxDatagramBytes {
-				if s.broker.metrics != nil {
-					s.broker.metrics.PubSubDrops.WithLabelValues("wt_datagram", frame.Topic, "outgoing_oversize").Inc()
-				}
-				s.logger.Warn("drop oversized outgoing datagram", "topic", frame.Topic, "bytes", len(data))
-				continue
-			}
-			if err := s.wt.SendDatagram(data); err != nil {
-				s.logger.Warn("send datagram failed", "topic", frame.Topic, "error", err)
+		case item := <-s.outDatagram:
+			if err := s.wt.SendDatagram(item.data); err != nil {
+				s.logger.Warn("send datagram failed", "topic", item.topic, "error", err)
 				return
 			}
-			addBytes(s.broker.stats.datagramOut, len(frame.Payload))
+			addBytes(s.broker.stats.datagramOut, item.payloadLen)
 		}
 	}
 }
@@ -220,9 +217,9 @@ func (s *Session) cleanup() {
 	s.logger.Info("pubsub session closed")
 }
 
-func (s *Session) enqueueDatagram(frame wire.Frame) {
+func (s *Session) enqueueDatagram(item outboundDatagram) {
 	select {
-	case s.outDatagram <- frame:
+	case s.outDatagram <- item:
 		return
 	default:
 		select {
@@ -230,7 +227,7 @@ func (s *Session) enqueueDatagram(frame wire.Frame) {
 		default:
 		}
 		select {
-		case s.outDatagram <- frame:
+		case s.outDatagram <- item:
 		case <-s.sessionContext().Done():
 		}
 	}

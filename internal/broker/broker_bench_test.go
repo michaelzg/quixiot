@@ -25,7 +25,7 @@ func benchmarkPublish(b *testing.B, subscribers int, withMetrics bool) {
 		s := &Session{
 			broker:      br,
 			clientID:    fmt.Sprintf("c%d", i),
-			outDatagram: make(chan wire.Frame, outDatagramDepth),
+			outDatagram: make(chan outboundDatagram, outDatagramDepth),
 			outStream:   make(chan wire.Frame, outStreamDepth),
 			subs:        make(map[string]struct{}),
 		}
@@ -71,7 +71,7 @@ func BenchmarkPublishParallel(b *testing.B) {
 	for i := 0; i < topics; i++ {
 		s := &Session{
 			broker:      br,
-			outDatagram: make(chan wire.Frame, outDatagramDepth),
+			outDatagram: make(chan outboundDatagram, outDatagramDepth),
 			outStream:   make(chan wire.Frame, outStreamDepth),
 			subs:        make(map[string]struct{}),
 		}
@@ -105,9 +105,8 @@ func BenchmarkPublishParallel(b *testing.B) {
 }
 
 // datagramBytes is what datagramWriter does to a queued item before sending.
-func datagramBytes(frame wire.Frame) []byte {
-	data, _ := wire.Encode(frame)
-	return data
+func datagramBytes(item outboundDatagram) []byte {
+	return item.data
 }
 
 func processCPU() time.Duration {
