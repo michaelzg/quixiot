@@ -250,3 +250,42 @@ func TestNewFailsClearlyWithoutCerts(t *testing.T) {
 		t.Fatalf("want an error naming the missing device cert, got %v", err)
 	}
 }
+
+// TestTelemetryCheckExcludesOnlyChurnLosses pins down the ack check: readings
+// lost when churn cut a session are reported but forgiven; readings left
+// unacked anywhere else count against the hub.
+func TestTelemetryCheckExcludesOnlyChurnLosses(t *testing.T) {
+	check := func(sent, acked, unacked, churnLost uint64) Check {
+		t.Helper()
+		f := &Fleet{}
+		f.stats.telemetrySent.Store(sent)
+		f.stats.telemetryAcked.Store(acked)
+		f.stats.telemetryUnacked.Store(unacked)
+		f.stats.telemetryUnackedBy = newCounterSet("churn", "shutdown")
+		f.stats.telemetryUnackedBy.Add("churn", churnLost)
+		f.stats.telemetryUnackedBy.Add("shutdown", unacked-churnLost)
+		for _, c := range f.report(time.Second).Checks {
+			if strings.HasPrefix(c.Name, "telemetry acknowledged") {
+				return c
+			}
+		}
+		t.Fatal("no telemetry check in report")
+		return Check{}
+	}
+	for _, tc := range []struct {
+		name                            string
+		sent, acked, unacked, churnLost uint64
+		ok                              bool
+	}{
+		{"all acked", 1000, 1000, 0, 0, true},
+		{"5% lost to churn only", 1000, 950, 50, 50, true},
+		{"2% lost on clean session ends", 1000, 980, 20, 0, false},
+		{"hub never acks, churn hid some", 1000, 0, 1000, 600, false},
+		{"everything lost to churn", 10, 0, 10, 10, false},
+		{"nothing sent", 0, 0, 0, 0, false},
+	} {
+		if c := check(tc.sent, tc.acked, tc.unacked, tc.churnLost); c.OK != tc.ok {
+			t.Errorf("%s: OK = %v, want %v (%s)", tc.name, c.OK, tc.ok, c.Detail)
+		}
+	}
+}

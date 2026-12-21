@@ -230,7 +230,7 @@ Each session's hub writer drains a bounded queue. When a device can't keep up, i
 
 ### Reading the report
 
-`wsfleet` prints a progress line every 5s and a report at the end. Then `ws-sim` prints the hub's own tally so the two sides can be compared. On a laptop, 1000 devices produce about 1k messages/s upstream and 2.5–3k/s downstream, with sub-millisecond median round trips. The run exits non-zero if a check fails: every device connected at once, ≥ 99% of telemetry acknowledged, site events delivered, and no protocol errors.
+`wsfleet` prints a progress line every 5s and a report at the end. Then `ws-sim` prints the hub's own tally so the two sides can be compared. On a laptop, 1000 devices produce about 1k messages/s upstream and 2.5–3k/s downstream, with sub-millisecond median round trips. The run exits non-zero if a check fails: every device connected at once, ≥ 99% of telemetry acknowledged, site events delivered, and no protocol errors. Readings lost because churn deliberately cut a session are listed separately and not counted against the 99%.
 
 Under churn, the sender's and receiver's counts can differ by a few messages. A successful write only means the kernel accepted the bytes, and a device that drops its socket loses whatever was still in flight. That gap is why the protocol has acks.
 

@@ -34,6 +34,14 @@ func main() {
 }
 
 func run(args []string) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return runContext(ctx, args)
+}
+
+// runContext is run with the shutdown signal as a context, so tests can stop
+// the server without signalling the test process.
+func runContext(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("wsserver", flag.ContinueOnError)
 
 	addr := fs.String("addr", "127.0.0.1:8443", "wss:// listen address (TCP)")
@@ -143,9 +151,6 @@ func run(args []string) error {
 		SummaryEvery:      off(*summaryEvery),
 	})
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
 	if err := metrics.ServePlain(ctx, *metricsAddr, serverMetrics.Registry, log); err != nil {
 		return err
 	}
@@ -172,25 +177,34 @@ func run(args []string) error {
 		"open_file_limit", nofile,
 	)
 
+	// The hub gets its own context so shutdown can be ordered: stop
+	// accepting first, then tell devices to go away. The other way round, a
+	// device redials at once into a server that is leaving and burns a full
+	// TLS handshake on a 503.
+	hubCtx, stopHub := context.WithCancel(context.Background())
+	defer stopHub()
 	hubDone := make(chan struct{})
 	go func() {
-		hub.Run(ctx) // returns after closing every session
+		hub.Run(hubCtx) // returns after closing every session
 		close(hubDone)
 	}()
 
 	select {
 	case <-ctx.Done():
 	case err := <-serveErr:
-		stop()
+		stopHub()
 		<-hubDone
 		return fmt.Errorf("wsserver: serve: %w", err)
 	}
-	<-hubDone
+	// Shutdown closes the listener at once; it neither waits for nor closes
+	// hijacked (WebSocket) connections, which the hub then closes itself.
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Warn("ws server shutdown", "error", err)
 	}
+	stopHub()
+	<-hubDone
 	logFinal(log, hub.Stats())
 	return nil
 }

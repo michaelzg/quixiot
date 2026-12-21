@@ -137,12 +137,14 @@ func newCounterSet(keys ...string) counterSet {
 	return cs
 }
 
-func (cs counterSet) Inc(key string) {
+func (cs counterSet) Inc(key string) { cs.Add(key, 1) }
+
+func (cs counterSet) Add(key string, n uint64) {
 	c, ok := cs[key]
 	if !ok {
 		c = cs["other"]
 	}
-	c.Add(1)
+	c.Add(n)
 }
 
 func (cs counterSet) Snapshot() map[string]uint64 {

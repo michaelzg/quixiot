@@ -252,7 +252,12 @@ loop:
 			cause = causeChurn
 			break loop
 		case <-rebootCh:
-			_ = conn.Close(websocket.StatusGoingAway, "rebooting")
+			// An orderly reboot: flush in-flight telemetry like a shutdown.
+			if readerFinished = d.drain(pending, readerDone); readerFinished {
+				_ = conn.CloseNow()
+			} else {
+				_ = conn.Close(websocket.StatusGoingAway, "rebooting")
+			}
 			cause = causeReboot
 			break loop
 		case err := <-readerDone:
@@ -287,6 +292,7 @@ loop:
 	if n := pending.drain(); n > 0 {
 		d.f.stats.telemetryUnacked.Add(uint64(n))
 		d.f.m.TelemetryUnacked.Add(float64(n))
+		d.f.stats.telemetryUnackedBy.Add(cause.String(), uint64(n))
 	}
 	return cause
 }
@@ -417,8 +423,10 @@ func (d *device) sendTelemetry(conn *websocket.Conn, pending *pendingTelemetry) 
 	id := d.seq.Add(1)
 	r := d.read()
 	now := time.Now()
+	// Track before writing: the ack can beat the write's return.
 	pending.add(id, now)
 	if err := d.write(conn, wsproto.Message{Type: wsproto.TypeTelemetry, ID: id, SentAt: now.UnixNano(), Reading: &r}); err != nil {
+		pending.take(id) // never sent, so not awaiting an ack either
 		return err
 	}
 	d.f.stats.telemetrySent.Add(1)

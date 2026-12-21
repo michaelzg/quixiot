@@ -29,10 +29,14 @@ type Report struct {
 	BytesTx, BytesRx       uint64
 
 	TelemetrySent, TelemetryAcked, TelemetryUnacked uint64
-	Commands                                        map[string]uint64
-	SiteEventsSent, SiteEventsRecv                  uint64
-	BroadcastsRecv                                  uint64
-	ErrorsRecv, InvalidRecv                         uint64
+	// TelemetryUnackedBy splits TelemetryUnacked by how the session ended;
+	// TelemetryChurnLost is its "churn" share, cut on purpose by the fleet.
+	TelemetryUnackedBy             map[string]uint64
+	TelemetryChurnLost             uint64
+	Commands                       map[string]uint64
+	SiteEventsSent, SiteEventsRecv uint64
+	BroadcastsRecv                 uint64
+	ErrorsRecv, InvalidRecv        uint64
 
 	TelemetryRTT     LatencySummary
 	SiteEventLatency LatencySummary
@@ -66,34 +70,35 @@ func (r Report) Passed() bool {
 func (f *Fleet) report(elapsed time.Duration) Report {
 	s := &f.stats
 	r := Report{
-		Devices:          len(f.devices),
-		Elapsed:          elapsed,
-		PeakConnected:    int(s.peakConnected.Load()),
-		Sessions:         s.sessions.Load(),
-		DialFailures:     s.dialFailures.Snapshot(),
-		Reconnects:       s.reconnects.Snapshot(),
-		ChurnDrops:       s.churnDrops.Load(),
-		MessagesTx:       s.msgsTx.Load(),
-		MessagesRx:       s.msgsRx.Load(),
-		BytesTx:          s.bytesTx.Load(),
-		BytesRx:          s.bytesRx.Load(),
-		TelemetrySent:    s.telemetrySent.Load(),
-		TelemetryAcked:   s.telemetryAcked.Load(),
-		TelemetryUnacked: s.telemetryUnacked.Load(),
-		Commands:         s.commands.Snapshot(),
-		SiteEventsSent:   s.siteEventsSent.Load(),
-		SiteEventsRecv:   s.siteEventsRecv.Load(),
-		BroadcastsRecv:   s.broadcastsRecv.Load(),
-		ErrorsRecv:       s.errorsRecv.Load(),
-		InvalidRecv:      s.invalidRecv.Load(),
-		TelemetryRTT:     s.telemetryRTT.Snapshot().Summary(),
-		SiteEventLatency: s.siteLatency.Snapshot().Summary(),
-		BroadcastLatency: s.broadcastLatency.Snapshot().Summary(),
-		ConnectTotal:     s.connectTotal.Snapshot().Summary(),
-		TCPConnect:       s.tcpConnect.Snapshot().Summary(),
-		TLSFull:          s.tlsFull.Snapshot().Summary(),
-		TLSResumed:       s.tlsResumed.Snapshot().Summary(),
-		Upgrade:          s.upgrade.Snapshot().Summary(),
+		Devices:            len(f.devices),
+		Elapsed:            elapsed,
+		PeakConnected:      int(s.peakConnected.Load()),
+		Sessions:           s.sessions.Load(),
+		DialFailures:       s.dialFailures.Snapshot(),
+		Reconnects:         s.reconnects.Snapshot(),
+		ChurnDrops:         s.churnDrops.Load(),
+		MessagesTx:         s.msgsTx.Load(),
+		MessagesRx:         s.msgsRx.Load(),
+		BytesTx:            s.bytesTx.Load(),
+		BytesRx:            s.bytesRx.Load(),
+		TelemetrySent:      s.telemetrySent.Load(),
+		TelemetryAcked:     s.telemetryAcked.Load(),
+		TelemetryUnacked:   s.telemetryUnacked.Load(),
+		TelemetryUnackedBy: s.telemetryUnackedBy.Snapshot(),
+		Commands:           s.commands.Snapshot(),
+		SiteEventsSent:     s.siteEventsSent.Load(),
+		SiteEventsRecv:     s.siteEventsRecv.Load(),
+		BroadcastsRecv:     s.broadcastsRecv.Load(),
+		ErrorsRecv:         s.errorsRecv.Load(),
+		InvalidRecv:        s.invalidRecv.Load(),
+		TelemetryRTT:       s.telemetryRTT.Snapshot().Summary(),
+		SiteEventLatency:   s.siteLatency.Snapshot().Summary(),
+		BroadcastLatency:   s.broadcastLatency.Snapshot().Summary(),
+		ConnectTotal:       s.connectTotal.Snapshot().Summary(),
+		TCPConnect:         s.tcpConnect.Snapshot().Summary(),
+		TLSFull:            s.tlsFull.Snapshot().Summary(),
+		TLSResumed:         s.tlsResumed.Snapshot().Summary(),
+		Upgrade:            s.upgrade.Snapshot().Summary(),
 	}
 	if after := s.allConnectedAfter.Load(); after > 0 {
 		r.AllConnectedAfter = time.Duration(after)
@@ -109,15 +114,27 @@ func (f *Fleet) report(elapsed time.Duration) Report {
 		OK:     r.PeakConnected == r.Devices,
 		Detail: fmt.Sprintf("peak %d/%d, never connected %d", r.PeakConnected, r.Devices, r.NeverConnected),
 	})
+	r.TelemetryChurnLost = r.TelemetryUnackedBy["churn"]
+	// Readings in flight when churn cut a session are lost by design (there
+	// is no retransmit), so they are reported but not held against the hub.
+	// Every other session ends with a bounded wait for its acks, so a hub
+	// that stops acking still fails here.
+	expected := r.TelemetrySent - r.TelemetryChurnLost
 	ackRatio := 1.0
-	if r.TelemetrySent > 0 {
-		ackRatio = float64(r.TelemetryAcked) / float64(r.TelemetrySent)
+	if expected > 0 {
+		ackRatio = float64(r.TelemetryAcked) / float64(expected)
+	}
+	detail := fmt.Sprintf("%d/%d acked (%.3f%%)", r.TelemetryAcked, expected, ackRatio*100)
+	if n := r.TelemetryUnackedBy["shutdown"]; n > 0 {
+		detail += fmt.Sprintf(", %d still awaiting an ack when the fleet stopped (%s grace)", n, drainTimeout)
+	}
+	if r.TelemetryChurnLost > 0 {
+		detail += fmt.Sprintf(", %d more lost when churn cut a session", r.TelemetryChurnLost)
 	}
 	r.Checks = append(r.Checks, Check{
-		Name: "telemetry acknowledged (>= 99%)",
-		OK:   r.TelemetrySent > 0 && ackRatio >= 0.99,
-		Detail: fmt.Sprintf("%d/%d acked (%.3f%%), %d in flight when a session ended",
-			r.TelemetryAcked, r.TelemetrySent, ackRatio*100, r.TelemetryUnacked),
+		Name:   "telemetry acknowledged (>= 99%)",
+		OK:     expected > 0 && ackRatio >= 0.99,
+		Detail: detail,
 	})
 	if r.SiteEventsSent > 0 {
 		r.Checks = append(r.Checks, Check{
@@ -156,7 +173,12 @@ func (r Report) Print(w io.Writer) {
 	fmt.Fprintf(w, "messages      tx %d (%.0f/s, %s)   rx %d (%.0f/s, %s)\n",
 		r.MessagesTx, float64(r.MessagesTx)/secs, fmtBytes(r.BytesTx),
 		r.MessagesRx, float64(r.MessagesRx)/secs, fmtBytes(r.BytesRx))
-	fmt.Fprintf(w, "telemetry     sent %d   acked %d   unacked-at-close %d\n", r.TelemetrySent, r.TelemetryAcked, r.TelemetryUnacked)
+	fmt.Fprintf(w, "telemetry     sent %d   acked %d   unacked-at-close %d",
+		r.TelemetrySent, r.TelemetryAcked, r.TelemetryUnacked)
+	if len(r.TelemetryUnackedBy) > 0 {
+		fmt.Fprintf(w, " (%s)", fmtCounts(r.TelemetryUnackedBy))
+	}
+	fmt.Fprintln(w)
 	fmt.Fprintf(w, "              %s\n", fmtLatency("ack rtt", r.TelemetryRTT))
 	fmt.Fprintf(w, "commands      %s\n", fmtCounts(r.Commands))
 	fmt.Fprintf(w, "site events   published %d   peer deliveries %d\n", r.SiteEventsSent, r.SiteEventsRecv)

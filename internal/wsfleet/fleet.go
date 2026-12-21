@@ -143,8 +143,11 @@ type fleetStats struct {
 	msgsTx, msgsRx, bytesTx, bytesRx atomic.Uint64
 
 	telemetrySent, telemetryAcked, telemetryUnacked atomic.Uint64
-	siteEventsSent, siteEventsRecv                  atomic.Uint64
-	broadcastsRecv, errorsRecv, invalidRecv         atomic.Uint64
+	// telemetryUnackedBy splits telemetryUnacked by how the session ended.
+	// Its "churn" share was cut on purpose by the fleet.
+	telemetryUnackedBy                      counterSet
+	siteEventsSent, siteEventsRecv          atomic.Uint64
+	broadcastsRecv, errorsRecv, invalidRecv atomic.Uint64
 
 	telemetryRTT, siteLatency, broadcastLatency latencyHist
 	connectTotal, tcpConnect, upgrade           latencyHist
@@ -176,9 +179,10 @@ func New(opts Options) (*Fleet, error) {
 		bytesOut: opts.Metrics.Bytes.WithLabelValues("out"),
 		warned:   make(map[string]bool),
 		stats: fleetStats{
-			dialFailures: newCounterSet("refused", "tls", "timeout", "upgrade", "welcome"),
-			reconnects:   newCounterSet("churn", "reboot", "server_closed", "connection_lost", "shutdown"),
-			commands:     newCounterSet(commandNames()...),
+			dialFailures:       newCounterSet("refused", "tls", "timeout", "upgrade", "welcome"),
+			reconnects:         newCounterSet("churn", "reboot", "server_closed", "connection_lost", "shutdown"),
+			telemetryUnackedBy: newCounterSet("churn", "reboot", "server_closed", "connection_lost", "shutdown"),
+			commands:           newCounterSet(commandNames()...),
 		},
 	}
 	for _, t := range wsproto.Types {
