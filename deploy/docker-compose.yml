@@ -53,6 +53,25 @@ services:
         max-file: "${DOCKER_LOG_MAX_FILE:-3}"
     restart: unless-stopped
 
+  # Live NYT-style system diagram (deploy/flow/index.html). nginx serves the
+  # page and proxies /api/v1/ to Prometheus so the browser stays same-origin.
+  flow:
+    image: nginx:1.27-alpine
+    container_name: quixiot-flow
+    depends_on:
+      - prometheus
+    volumes:
+      - ./flow:/usr/share/nginx/html:ro
+      - ./flow/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    ports:
+      - "${FLOW_PORT:-8090}:80"
+    logging:
+      driver: json-file
+      options:
+        max-size: "${DOCKER_LOG_MAX_SIZE:-10m}"
+        max-file: "${DOCKER_LOG_MAX_FILE:-3}"
+    restart: unless-stopped
+
 volumes:
   prom-data:
   grafana-data:

@@ -124,8 +124,9 @@ logs are written separately under `var/logs/clients/` so they cannot inflate
 
 Prefer to run a single component in the foreground (e.g. to watch server logs inline)? The existing `run-server`, `run-proxy`, `run-client`, `run-fleet` targets still work.
 
-Open Grafana at <http://127.0.0.1:3000/d/quixiot-overview> (admin / admin; anonymous viewer is also enabled). The dashboard has six rows:
+Open Grafana at <http://127.0.0.1:3000/d/quixiot-overview> (admin / admin; anonymous viewer is also enabled). The dashboard opens with a live system diagram, then six rows:
 
+0. **How traffic flows** — a data-driven Canvas diagram: device fleet → impairment proxy → QUIC server → workloads, with Prometheus scrapes dashed. The proxy box puts each configured profile setting (`quixiot_proxy_profile_setting`) next to what the proxy observed itself doing. Links after the proxy are coloured by observed loss and sized by how much of the bandwidth cap is in use.
 1. **At a glance** — active QUIC connections, pubsub subscribers, proxy sessions, reconnects, drop rate, throughput
 2. **Network impairment** — drop rate by direction, enforced delay heatmap, packet rates, drops/dupes/reorders
 3. **QUIC resilience** — handshake duration heatmap, RTT per client, cumulative handshakes vs reconnects
@@ -145,6 +146,22 @@ make grafana-down
 make grafana-logs    # tail compose logs
 make grafana-status  # ps for the two containers
 ```
+
+### Live system diagram (shareable page)
+
+`make grafana` also starts a small nginx container serving `deploy/flow/index.html` at <http://127.0.0.1:8090/> (`FLOW_PORT` overrides the port). It is a newspaper-style explainer of the same system, drawn with D3 from live Prometheus data:
+
+- a headline and summary written from the current numbers (profile, configured vs observed loss, reconnects)
+- a flow diagram where dots move at the packet rate the proxy sees; the share that falls into the "dropped" pile is the observed drop ratio, and the time a dot spends crossing the proxy follows the observed median delay
+- a "What TCP would do with the same packets" section that makes two points about QUIC versus HTTP/2 over TCP, plus its costs:
+  - head-of-line blocking: one lost upload packet over a shared TCP connection holds up the state polls and pubsub messages behind it, while QUIC holds up only the upload. A model run with the live loss rate, delay and upload rate shows how often each would happen
+  - handshakes: a sequence diagram scaled to the live round trip, showing TCP + TLS 1.3 needing one more round trip than QUIC before the first answer
+  - tradeoffs: blocked UDP and the need for a fallback, datagrams that are never resent, CPU cost, keepalives, and lost visibility for network tools
+  
+  QuixIoT only runs QUIC, so every TCP number is modeled rather than measured. The model gives both protocols the same packet losses and resend delay, and the page says so.
+- a configured-vs-observed chart for every impairment setting (loss, delay, duplicates, reorders, bandwidth)
+
+nginx forwards `/api/v1/` to Prometheus, so the page needs no CORS setup. To open the file without the container, serve `deploy/flow/` with any static server and add `?prom=http://127.0.0.1:9090`; Prometheus allows cross-origin reads by default.
 
 Prometheus targets page: <http://127.0.0.1:9090/targets>. The fleet rewrites `deploy/targets/clients.json` on every start, and Prometheus's file_sd refreshes it every 5 s — so per-client breakdowns appear within a few seconds of `make run-fleet`.
 

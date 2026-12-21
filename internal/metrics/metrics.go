@@ -48,6 +48,7 @@ type ProxyMetrics struct {
 	Reorders       *prometheus.CounterVec
 	EnforcedDelay  *prometheus.HistogramVec
 	ProfileInfo    *prometheus.GaugeVec
+	ProfileSetting *prometheus.GaugeVec
 }
 
 func NewServer() *ServerMetrics {
@@ -230,6 +231,11 @@ func NewProxy() *ProxyMetrics {
 			Name:      "proxy_profile_info",
 			Help:      "Static info metric with the name of the impairment profile currently loaded by the proxy. Always 1 for the active profile; missing for unloaded profiles. Use with label_values() or for annotations on profile swaps.",
 		}, []string{"name"}),
+		ProfileSetting: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Namespace: namespace,
+			Name:      "proxy_profile_setting",
+			Help:      "Configured impairment setting of the loaded proxy profile, by direction and setting (drop_ratio, duplicate_ratio, reorder_ratio, reorder_hold_seconds, latency_seconds, jitter_seconds, bandwidth_bytes_per_second; 0 bandwidth means unlimited). Lets dashboards put the configured impairment next to the observed one.",
+		}, []string{"profile", "direction", "setting"}),
 	}
 	register(reg,
 		m.SessionsActive,
@@ -241,6 +247,7 @@ func NewProxy() *ProxyMetrics {
 		m.Reorders,
 		m.EnforcedDelay,
 		m.ProfileInfo,
+		m.ProfileSetting,
 	)
 	return m
 }

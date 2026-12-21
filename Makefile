@@ -61,6 +61,7 @@ COMPOSE ?= docker compose
 COMPOSE_FILE ?= deploy/docker-compose.yml
 PROM_PORT ?= 9090
 GF_PORT ?= 3000
+FLOW_PORT ?= 8090
 PROM_RETENTION ?= 1d
 PROM_RETENTION_SIZE ?= 1GB
 
@@ -196,11 +197,12 @@ metrics: certs
 grafana:
 	@mkdir -p deploy/targets
 	@if [ ! -f $(FLEET_TARGETS_FILE) ]; then echo '[]' > $(FLEET_TARGETS_FILE); fi
-	PROM_PORT=$(PROM_PORT) GF_PORT=$(GF_PORT) PROM_RETENTION=$(PROM_RETENTION) PROM_RETENTION_SIZE=$(PROM_RETENTION_SIZE) \
+	PROM_PORT=$(PROM_PORT) GF_PORT=$(GF_PORT) FLOW_PORT=$(FLOW_PORT) PROM_RETENTION=$(PROM_RETENTION) PROM_RETENTION_SIZE=$(PROM_RETENTION_SIZE) \
 		$(COMPOSE) -f $(COMPOSE_FILE) up -d
 	@echo
 	@echo "Grafana:    http://127.0.0.1:$(GF_PORT)/d/quixiot/quixiot-overview (admin/admin)"
 	@echo "Prometheus: http://127.0.0.1:$(PROM_PORT)/targets"
+	@echo "Live flow:  http://127.0.0.1:$(FLOW_PORT)/  (system diagram fed by Prometheus)"
 	@echo "Retention:  $(PROM_RETENTION), $(PROM_RETENTION_SIZE)  (override with PROM_RETENTION=... PROM_RETENTION_SIZE=...)"
 
 grafana-down:
@@ -346,7 +348,7 @@ help:
 	@echo "  demo             launch the tmux demo"
 	@echo "  verify           run the scripted profile verification sweep"
 	@echo "  metrics          print server and proxy metrics"
-	@echo "  grafana          start Prometheus + Grafana via docker compose (PROM_RETENTION=$(PROM_RETENTION))"
+	@echo "  grafana          start Prometheus + Grafana + live flow page via docker compose (PROM_RETENTION=$(PROM_RETENTION))"
 	@echo "  grafana-down     stop the docker compose stack"
 	@echo "  grafana-logs     tail compose logs"
 	@echo "  grafana-status   show compose container status"
