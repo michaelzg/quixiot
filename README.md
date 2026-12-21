@@ -10,6 +10,8 @@ It exercises three paths on one transport stack:
 
 The repo also includes a profile-driven UDP proxy, Prometheus metrics, a fleet launcher, and demo / verification scripts.
 
+For contrast, it also ships a [WebSocket fleet](#websocket-fleet-1000-mutual-tls-connections): 1000 simulated devices, each holding its own `wss://` connection (TCP + TLS 1.3 with a per-device client certificate) to one hub.
+
 ## Requirements
 
 - Go 1.26.2 (`toolchain go1.26.2` is set in `go.mod`)
@@ -77,6 +79,8 @@ Every binary exposes Prometheus metrics on a plain HTTP endpoint so a single Pro
 | proxy | `127.0.0.1:9104` | `--metrics-addr` |
 | client (standalone) | none unless set | `--metrics-addr` |
 | fleet child `i` | `127.0.0.1:9200+i` | `--metrics-port-base` |
+| wsserver (WebSocket hub) | `127.0.0.1:9107` | `--metrics-addr` |
+| wsfleet (all WebSocket devices) | `127.0.0.1:9108` | `--metrics-addr` |
 
 The server *also* serves the same registry over HTTP/3 at `https://127.0.0.1:4444/metrics` for in-band debugging. The plain endpoint exists because Prometheus does not speak HTTP/3.
 
@@ -178,9 +182,65 @@ DURATION_SECONDS=10 PROFILES="wifi-good flaky" ./scripts/verify.sh
 COUNT=25 PROFILE=flaky ./scripts/demo.sh
 ```
 
+## WebSocket Fleet (1000 mutual-TLS connections)
+
+A second, independent workload: `wsserver` is a `wss://` hub and `wsfleet` simulates 1000 IoT devices. Each device holds **its own** WebSocket, so the run has 1000 TCP connections, 1000 TLS 1.3 handshakes, and 1000 client certificates. The QUIC side of quixiot goes the other way and coalesces a client's workloads onto one connection.
+
+```sh
+make ws-sim                          # 1000 devices for 60s, then a pass/fail report
+make ws-sim WS_DURATION=90s WS_CHURN=2s   # drop a random device's TCP connection every 2s
+make ws-sim WS_COUNT=200 WS_TELEMETRY_INTERVAL=250ms   # smaller fleet, 4x the telemetry rate
+```
+
+Or run the two sides separately (the fleet runs until Ctrl-C and prints the report on exit):
+
+```sh
+make run-wsserver
+make run-wsfleet WS_CHURN=2s
+```
+
+### Certificates: one CA, one cert per device
+
+`make ws-certs` (a dependency of the targets above) runs `wsserver --gen-certs`, which keeps a small device CA in `var/certs/ws/`:
+
+```text
+var/certs/ws/ca.pem, ca.key            fleet CA (ECDSA P-256), reused across runs
+var/certs/ws/server.pem, server.key    hub leaf, ServerAuth, SANs 127.0.0.1 / localhost / ::1
+var/certs/ws/clients/client00001.pem   one leaf per device, ClientAuth, CN = device identity
+            ...       client01000.pem
+```
+
+Issuance is idempotent. A second run verifies every existing cert against the CA and signs only what is missing or invalid, so `make ws-certs WS_CLIENTS=2000` adds 1000 certs without touching the first 1000. To start over with a new CA, run `bin/wsserver --gen-certs --force-certs --cert-dir var/certs/ws`.
+
+The hub requires and verifies a client certificate (`tls.RequireAndVerifyClientCert`, TLS 1.3 only). It also rejects any CN that is not `clientNNNNN` during the handshake. A device's identity, and from it the device's site, comes from the verified certificate, never from a message field. The hub also stamps `from` on relayed events, so one device cannot speak for another. Devices trust only the fleet CA, and reconnects reuse a TLS session ticket (the `tls resumed` line in the report).
+
+### What the devices and hub say to each other
+
+| Interaction | Direction | Measured |
+| --- | --- | --- |
+| telemetry → ack | device → hub → device | ack round trip (device side), sequence gaps (hub side) |
+| command → command_result | hub → device → hub | `read_sensor` / `locate` / `set_interval` / `reboot`, round trip at the hub |
+| site event fan-out | device → hub → the other devices at its site (50 per site) | publish → peer receive latency |
+| broadcast | hub → every device | send → receive latency, fan-out time |
+| ping / pong | hub → device | heartbeat round trip; a missed pong ends the session |
+
+`set_interval` changes a device's telemetry rate. `reboot` (1% of commands by default, about one device every 5s) makes it close cleanly and redial 1–3s later, so the server itself causes some churn. `WS_CHURN` adds abrupt drops with no close frame. Devices reconnect with jittered exponential backoff. When the same identity connects twice, the newer session replaces the older one.
+
+Each session's hub writer drains a bounded queue. When a device can't keep up, its messages are dropped and counted rather than blocking the reader, the broadcaster, or the device's site peers.
+
+### Reading the report
+
+`wsfleet` prints a progress line every 5s and a report at the end. Then `ws-sim` prints the hub's own tally so the two sides can be compared. On a laptop, 1000 devices produce about 1k messages/s upstream and 2.5–3k/s downstream, with sub-millisecond median round trips. The run exits non-zero if a check fails: every device connected at once, ≥ 99% of telemetry acknowledged, site events delivered, and no protocol errors. Readings lost because churn deliberately cut a session are listed separately and not counted against the 99%.
+
+Under churn, the sender's and receiver's counts can differ by a few messages. A successful write only means the kernel accepted the bytes, and a device that drops its socket loses whatever was still in flight. That gap is why the protocol has acks.
+
+Metrics carry no per-device labels: 1000 devices are two Prometheus targets (`quixiot-ws-server`, `quixiot-ws-fleet`), not 1000. With `make grafana` running, open the **QuixIoT — WebSocket fleet** dashboard at <http://127.0.0.1:3000/d/quixiot-ws>.
+
+Knobs (Make variable → flag): `WS_COUNT` (`--count`), `WS_RAMP` (`--ramp`), `WS_DURATION`, `WS_CHURN` (`--churn-every`), `WS_SITE_SIZE`, `WS_SITE_EVENT_EVERY`, `WS_TELEMETRY_INTERVAL`, `WS_COMMAND_RATE`, `WS_BROADCAST_INTERVAL`. See `bin/wsserver -h` for more, such as `--command-mix`, `--ping-interval`, and `--send-queue`. To go past one process, split the ID space with `wsfleet --first-device 1001 --count 1000`. Each device needs one file descriptor on each side; Go raises the soft limit to the hard limit at start-up, and `wsfleet` warns if it is still too low.
+
 ## Make Targets
 
-- `make build`: build `bin/server`, `bin/client`, `bin/proxy`, `bin/fleet`
+- `make build`: build `bin/server`, `bin/client`, `bin/proxy`, `bin/fleet`, `bin/wsserver`, `bin/wsfleet`
 - `make certs`: generate the local CA and server leaf
 - `make run-server`: run the server with local certs (plain metrics on `127.0.0.1:9103`)
 - `make run-proxy PROFILE=cellular-lte`: run the proxy (metrics on `127.0.0.1:9104`)
@@ -197,6 +257,9 @@ COUNT=25 PROFILE=flaky ./scripts/demo.sh
 - `make down`: stop the background workload
 - `make restart`: down, then up (useful for swapping `PROFILE`)
 - `make status` / `make logs`: component state / `tail -F` over all three logs
+- `make ws-certs WS_CLIENTS=1000`: create or extend the WebSocket fleet PKI (CA + server + one cert per device)
+- `make run-wsserver` / `make run-wsfleet WS_COUNT=1000`: run the WebSocket hub / device fleet in the foreground
+- `make ws-sim WS_DURATION=60s WS_CHURN=2s`: one-shot WebSocket fleet run with a pass/fail report
 
 ## Expected Behavior
 
@@ -217,7 +280,8 @@ The verification script checks:
 ## Repo Layout
 
 ```text
-cmd/{server,client,proxy,fleet}    binaries
+cmd/{server,client,proxy,fleet}    binaries (HTTP/3 + QUIC stack)
+cmd/{wsserver,wsfleet}             WebSocket hub + 1000-device fleet (wss://, mutual TLS)
 internal/                          implementation packages
 configs/                           proxy impairment profiles
 scripts/                           demo, verify, and helper tooling

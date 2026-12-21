@@ -1,6 +1,6 @@
 GO ?= go
 BIN ?= ./bin
-CMDS := server client proxy fleet
+CMDS := server client proxy fleet wsserver wsfleet
 
 CERT_DIR ?= var/certs
 CA_FILE ?= $(CERT_DIR)/ca.pem
@@ -40,6 +40,23 @@ CLIENT_ROLE = $(or $(ROLE),poller)
 FLEET_ROLE = $(or $(ROLE),mixed)
 SERVER_METRICS_URL ?= https://127.0.0.1:4444/metrics
 
+# WebSocket fleet: wss:// + mutual TLS, one TCP connection per device.
+WS_COUNT ?= 1000
+WS_CLIENTS ?= $(WS_COUNT)
+WS_CERT_DIR ?= var/certs/ws
+WS_ADDR ?= 127.0.0.1:8443
+WS_URL ?= wss://$(WS_ADDR)/ws
+WS_SERVER_METRICS_ADDR ?= 127.0.0.1:9107
+WS_FLEET_METRICS_ADDR ?= 127.0.0.1:9108
+WS_RAMP ?= 10s
+WS_DURATION ?= 60s
+WS_CHURN ?= 0s
+WS_SITE_SIZE ?= 50
+WS_SITE_EVENT_EVERY ?= 30s
+WS_TELEMETRY_INTERVAL ?= 1s
+WS_COMMAND_RATE ?= 20
+WS_BROADCAST_INTERVAL ?= 10s
+
 COMPOSE ?= docker compose
 COMPOSE_FILE ?= deploy/docker-compose.yml
 PROM_PORT ?= 9090
@@ -47,7 +64,7 @@ GF_PORT ?= 3000
 PROM_RETENTION ?= 1d
 PROM_RETENTION_SIZE ?= 1GB
 
-.PHONY: all build $(CMDS) test vet fmt tidy clean help certs run-server run-proxy run-client run-fleet demo verify metrics grafana grafana-down grafana-logs grafana-status observability observability-down up down restart status logs
+.PHONY: all build $(CMDS) test vet fmt tidy clean help certs ws-certs run-server run-proxy run-client run-fleet run-wsserver run-wsfleet ws-sim demo verify metrics grafana grafana-down grafana-logs grafana-status observability observability-down up down restart status logs
 
 all: build
 
@@ -114,6 +131,49 @@ run-fleet: fleet client certs
 		--metrics-host $(FLEET_METRICS_HOST) \
 		--targets-file $(FLEET_TARGETS_FILE) \
 		--log-level $(LOG_LEVEL)
+
+# --- WebSocket fleet (wss:// + mutual TLS) ---
+
+# Create or extend the fleet PKI: one CA, a server leaf, and one client cert
+# per device (CN client00001 ... ). Idempotent: existing valid certs are kept,
+# so this only signs what is missing. Rotate everything with
+# `$(BIN)/wsserver --gen-certs --force-certs --cert-dir $(WS_CERT_DIR)`.
+ws-certs: wsserver
+	$(BIN)/wsserver --gen-certs --cert-dir $(WS_CERT_DIR) --clients $(WS_CLIENTS) --log-level warn
+
+run-wsserver: wsserver ws-certs
+	$(BIN)/wsserver \
+		--addr $(WS_ADDR) \
+		--cert-dir $(WS_CERT_DIR) \
+		--metrics-addr $(WS_SERVER_METRICS_ADDR) \
+		--site-size $(WS_SITE_SIZE) \
+		--telemetry-interval $(WS_TELEMETRY_INTERVAL) \
+		--command-rate $(WS_COMMAND_RATE) \
+		--broadcast-interval $(WS_BROADCAST_INTERVAL) \
+		--log-level $(LOG_LEVEL)
+
+# Runs until Ctrl-C; progress lines on stdout, final report on exit.
+run-wsfleet: wsfleet ws-certs
+	$(BIN)/wsfleet \
+		--server-url $(WS_URL) \
+		--cert-dir $(WS_CERT_DIR) \
+		--count $(WS_COUNT) \
+		--ramp $(WS_RAMP) \
+		--site-event-every $(WS_SITE_EVENT_EVERY) \
+		--churn-every $(WS_CHURN) \
+		--metrics-addr $(WS_FLEET_METRICS_ADDR) \
+		--log-level $(LOG_LEVEL)
+
+# One shot: server in the background, WS_COUNT devices for WS_DURATION, the
+# fleet report (exit 1 if a check fails), then the server's own tally.
+ws-sim: wsserver wsfleet ws-certs
+	BIN=$(BIN) WS_COUNT=$(WS_COUNT) WS_CERT_DIR=$(WS_CERT_DIR) WS_ADDR=$(WS_ADDR) \
+	WS_SERVER_METRICS_ADDR=$(WS_SERVER_METRICS_ADDR) WS_FLEET_METRICS_ADDR=$(WS_FLEET_METRICS_ADDR) \
+	WS_RAMP=$(WS_RAMP) WS_DURATION=$(WS_DURATION) WS_CHURN=$(WS_CHURN) WS_SITE_SIZE=$(WS_SITE_SIZE) \
+	WS_SITE_EVENT_EVERY=$(WS_SITE_EVENT_EVERY) WS_TELEMETRY_INTERVAL=$(WS_TELEMETRY_INTERVAL) \
+	WS_COMMAND_RATE=$(WS_COMMAND_RATE) WS_BROADCAST_INTERVAL=$(WS_BROADCAST_INTERVAL) \
+	LOG_DIR=$(STACK_LOG_DIR) LOG_LEVEL=$(LOG_LEVEL) \
+		./scripts/ws-sim.sh
 
 demo: build certs
 	./scripts/demo.sh
@@ -268,7 +328,7 @@ logs:
 
 help:
 	@echo "Targets:"
-	@echo "  build            build all cmd binaries into $(BIN)/"
+	@echo "  build            build all cmd binaries into $(BIN)/ (incl. wsserver, wsfleet)"
 	@echo "  test             go test ./..."
 	@echo "  vet              go vet ./..."
 	@echo "  fmt              go fmt ./..."
@@ -279,6 +339,10 @@ help:
 	@echo "  run-proxy        run the UDP impairment proxy (PROFILE=...)"
 	@echo "  run-client       run one simulated device (ROLE=...) through SERVER_URL"
 	@echo "  run-fleet        spawn COUNT simulated devices (ROLE defaults to mixed); writes $(FLEET_TARGETS_FILE)"
+	@echo "  ws-certs         create/extend the WebSocket fleet PKI: CA + server + WS_CLIENTS device certs (client00001..)"
+	@echo "  run-wsserver     run the wss:// hub with mutual TLS on $(WS_ADDR) (metrics on $(WS_SERVER_METRICS_ADDR))"
+	@echo "  run-wsfleet      run WS_COUNT=$(WS_COUNT) simulated devices, one WebSocket each, until Ctrl-C"
+	@echo "  ws-sim           server + fleet for WS_DURATION=$(WS_DURATION), print report (WS_CHURN=2s adds chaos)"
 	@echo "  demo             launch the tmux demo"
 	@echo "  verify           run the scripted profile verification sweep"
 	@echo "  metrics          print server and proxy metrics"

@@ -42,3 +42,18 @@ scrape_configs:
         target_label: instance
       - target_label: component
         replacement: client
+
+  # WebSocket fleet: one wss:// hub and one fleet process holding every
+  # device's WebSocket (make run-wsserver / run-wsfleet / ws-sim). Metrics are
+  # aggregate — no per-device labels — so 1000 devices are still two targets.
+  - job_name: quixiot-ws-server
+    static_configs:
+      - targets: ["host.docker.internal:9107"]
+        labels:
+          component: ws-server
+
+  - job_name: quixiot-ws-fleet
+    static_configs:
+      - targets: ["host.docker.internal:9108"]
+        labels:
+          component: ws-fleet
