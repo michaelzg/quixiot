@@ -120,18 +120,1437 @@
       }
     },
 
+    {"id": 150, "type": "row", "title": "How traffic flows", "collapsed": false, "gridPos": {"x": 0, "y": 5, "w": 24, "h": 1}, "panels": []},
+    {
+      "id": 1015,
+      "type": "text",
+      "title": "",
+      "gridPos": {"x": 0, "y": 6, "w": 24, "h": 2},
+      "options": {
+        "mode": "markdown",
+        "content": "Each device keeps **one QUIC connection** to the server, and every packet crosses the UDP impairment proxy. The proxy box puts the **configured** profile next to what it **observed** itself doing. Lines turn yellow → red as the loss rises."
+      }
+    },
+    {
+      "id": 9,
+      "type": "canvas",
+      "title": "How traffic flows: devices → impairment proxy → server (live)",
+      "description": "Data-driven system diagram. Every number is a live Prometheus query; nothing is hard-coded except the layout.\n\n- **Proxy table**: the *configured* impairment of the loaded profile (`quixiot_proxy_profile_setting`) next to what the proxy *observed* doing over the last minute (drop/dup/reorder counters, enforced-delay p50/p95, bytes/s).\n- **Line colour**: post-impairment links are coloured by the observed loss ratio in that direction.\n- **Line width**: share of the profile's bandwidth cap in use (fixed width when the profile is unlimited).\n- **Dashed lines**: Prometheus scrapes; they turn red if a target is down.",
+      "gridPos": {"x": 0, "y": 8, "w": 24, "h": 17},
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "targets": [
+        {
+          "refId": "cfg",
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "quixiot_proxy_profile_setting",
+          "legendFormat": "cfg_{{direction}}_{{setting}}",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "drop",
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "(sum by (direction) (rate(quixiot_proxy_dropped_total[1m])) or sum by (direction) (rate(quixiot_proxy_packets_total[1m])) * 0) / sum by (direction) (rate(quixiot_proxy_packets_total[1m]))",
+          "legendFormat": "obs_{{direction}}_drop_ratio",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "dup",
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "(sum by (direction) (rate(quixiot_proxy_duplicated_total[1m])) or sum by (direction) (rate(quixiot_proxy_packets_total[1m])) * 0) / sum by (direction) (rate(quixiot_proxy_packets_total[1m]))",
+          "legendFormat": "obs_{{direction}}_duplicate_ratio",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "reo",
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "(sum by (direction) (rate(quixiot_proxy_reordered_total[1m])) or sum by (direction) (rate(quixiot_proxy_packets_total[1m])) * 0) / sum by (direction) (rate(quixiot_proxy_packets_total[1m]))",
+          "legendFormat": "obs_{{direction}}_reorder_ratio",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "p50",
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "histogram_quantile(0.5, sum by (direction, le) (rate(quixiot_proxy_enforced_delay_seconds_bucket[1m])))",
+          "legendFormat": "obs_{{direction}}_p50_seconds",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "p95",
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "histogram_quantile(0.95, sum by (direction, le) (rate(quixiot_proxy_enforced_delay_seconds_bucket[1m])))",
+          "legendFormat": "obs_{{direction}}_p95_seconds",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "bps",
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "sum by (direction) (rate(quixiot_proxy_bytes_total[1m]))",
+          "legendFormat": "obs_{{direction}}_bytes_per_second",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "pps",
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "sum by (direction) (rate(quixiot_proxy_packets_total[1m]))",
+          "legendFormat": "obs_{{direction}}_offered_pps",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "dlv",
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "sum by (direction) (rate(quixiot_proxy_packets_total[1m])) - (sum by (direction) (rate(quixiot_proxy_dropped_total[1m])) or sum by (direction) (rate(quixiot_proxy_packets_total[1m])) * 0) + (sum by (direction) (rate(quixiot_proxy_duplicated_total[1m])) or sum by (direction) (rate(quixiot_proxy_packets_total[1m])) * 0)",
+          "legendFormat": "obs_{{direction}}_delivered_pps",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "use",
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "sum by (direction) (rate(quixiot_proxy_bytes_total[1m])) / on (direction) (max by (direction) (quixiot_proxy_profile_setting{setting=\"bandwidth_bytes_per_second\"}) > 0)",
+          "legendFormat": "obs_{{direction}}_cap_use",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "ses",
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "sum(quixiot_proxy_sessions_active)",
+          "legendFormat": "proxy_sessions",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "cli",
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "count(up{component=\"client\", client_id!=\"standalone\"} == 1) or vector(0)",
+          "legendFormat": "clients_up",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "rtt",
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "avg(quixiot_client_rtt_seconds)",
+          "legendFormat": "client_rtt_avg_seconds",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "rec",
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "sum(increase(quixiot_client_reconnects_total[$__range])) or vector(0)",
+          "legendFormat": "client_reconnects",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "con",
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "sum(quixiot_server_connections_active)",
+          "legendFormat": "server_conns",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "sub",
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "sum(quixiot_server_pubsub_subscribers)",
+          "legendFormat": "server_subs",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "pol",
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "sum(rate(quixiot_server_http_request_duration_seconds_count{path!=\"/files/{name}\"}[1m]))",
+          "legendFormat": "poll_rps",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "upl",
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "sum(rate(quixiot_server_bytes_total{surface=\"h3\", direction=\"in\"}[1m]))",
+          "legendFormat": "upload_bytes_per_second",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "msg",
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "sum(rate(quixiot_client_datagrams_total{direction=\"out\"}[1m]))",
+          "legendFormat": "pubsub_msgs_pps",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "pbs",
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "sum(rate(quixiot_server_bytes_total{surface=~\"wt_.*\"}[1m]))",
+          "legendFormat": "pubsub_bytes_per_second",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "ups",
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "min by (component) (up{component=~\"server|proxy\"})",
+          "legendFormat": "up_{{component}}",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "upc",
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "min(up{component=\"client\", client_id!=\"standalone\"})",
+          "legendFormat": "up_client",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "name",
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "quixiot_proxy_profile_info",
+          "format": "table",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {"color": {"mode": "fixed", "fixedColor": "text"}, "decimals": 1, "thresholds": {"mode": "absolute", "steps": [{"color": "text", "value": null}]}},
+        "overrides": [
+          {"matcher": {"id": "byRegexp", "options": ".*_ratio$"}, "properties": [{"id": "unit", "value": "percentunit"}, {"id": "decimals", "value": 1}]},
+          {
+            "matcher": {"id": "byRegexp", "options": ".*_drop_ratio$"},
+            "properties": [
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [{"color": "green", "value": null}, {"color": "yellow", "value": 0.01}, {"color": "orange", "value": 0.05}, {"color": "red", "value": 0.1}]
+                }
+              },
+              {"id": "color", "value": {"mode": "thresholds"}}
+            ]
+          },
+          {
+            "matcher": {"id": "byRegexp", "options": ".*_(duplicate|reorder)_ratio$"},
+            "properties": [
+              {
+                "id": "thresholds",
+                "value": {"mode": "absolute", "steps": [{"color": "text", "value": null}, {"color": "yellow", "value": 0.005}, {"color": "orange", "value": 0.02}]}
+              },
+              {"id": "color", "value": {"mode": "thresholds"}}
+            ]
+          },
+          {"matcher": {"id": "byRegexp", "options": ".*_seconds$"}, "properties": [{"id": "unit", "value": "s"}, {"id": "decimals", "value": 0}]},
+          {"matcher": {"id": "byRegexp", "options": "client_rtt_avg_seconds"}, "properties": [{"id": "unit", "value": "s"}, {"id": "decimals", "value": 0}]},
+          {"matcher": {"id": "byRegexp", "options": ".*bytes_per_second$"}, "properties": [{"id": "unit", "value": "Bps"}, {"id": "decimals", "value": 1}]},
+          {
+            "matcher": {"id": "byRegexp", "options": "cfg_.*_bandwidth_bytes_per_second"},
+            "properties": [{"id": "mappings", "value": [{"type": "value", "options": {"0": {"text": "unlimited"}}}]}]
+          },
+          {"matcher": {"id": "byRegexp", "options": ".*_pps$"}, "properties": [{"id": "unit", "value": "pps"}, {"id": "decimals", "value": 1}]},
+          {"matcher": {"id": "byRegexp", "options": "poll_rps"}, "properties": [{"id": "unit", "value": "reqps"}, {"id": "decimals", "value": 1}]},
+          {
+            "matcher": {"id": "byRegexp", "options": ".*_cap_use$"},
+            "properties": [
+              {"id": "unit", "value": "percentunit"},
+              {"id": "decimals", "value": 0},
+              {"id": "min", "value": 0},
+              {"id": "max", "value": 1},
+              {
+                "id": "thresholds",
+                "value": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "yellow", "value": 0.7}, {"color": "red", "value": 0.9}]}
+              },
+              {"id": "color", "value": {"mode": "thresholds"}}
+            ]
+          },
+          {
+            "matcher": {"id": "byRegexp", "options": "(clients_up|server_conns|server_subs|proxy_sessions|client_reconnects)"},
+            "properties": [{"id": "decimals", "value": 0}]
+          },
+          {
+            "matcher": {"id": "byRegexp", "options": "client_reconnects"},
+            "properties": [
+              {"id": "thresholds", "value": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 1}]}},
+              {"id": "color", "value": {"mode": "thresholds"}}
+            ]
+          },
+          {
+            "matcher": {"id": "byRegexp", "options": "up_.*"},
+            "properties": [
+              {"id": "thresholds", "value": {"mode": "absolute", "steps": [{"color": "red", "value": null}, {"color": "#5f6670", "value": 1}]}},
+              {"id": "color", "value": {"mode": "thresholds"}}
+            ]
+          }
+        ]
+      },
+      "options": {
+        "inlineEditing": false,
+        "showAdvancedTypes": true,
+        "panZoom": false,
+        "infinitePan": false,
+        "root": {
+          "type": "frame",
+          "name": "root",
+          "elements": [
+            {
+              "type": "text",
+              "name": "lane DEVICES",
+              "config": {"text": {"mode": "fixed", "fixed": "DEVICES"}, "color": {"fixed": "#8e8e8e"}, "size": 11, "align": "center", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 1, "right": 84, "top": 1, "bottom": 93}
+            },
+            {
+              "type": "text",
+              "name": "lane IMPAIRMENT PROXY  ·  UDP",
+              "config": {"text": {"mode": "fixed", "fixed": "IMPAIRMENT PROXY  ·  UDP"}, "color": {"fixed": "#8e8e8e"}, "size": 11, "align": "center", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 33, "right": 35, "top": 1, "bottom": 93}
+            },
+            {
+              "type": "text",
+              "name": "lane QUIC SERVER",
+              "config": {"text": {"mode": "fixed", "fixed": "QUIC SERVER"}, "color": {"fixed": "#8e8e8e"}, "size": 11, "align": "center", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 73, "right": 13, "top": 1, "bottom": 93}
+            },
+            {
+              "type": "text",
+              "name": "lane WORKLOADS",
+              "config": {"text": {"mode": "fixed", "fixed": "WORKLOADS"}, "color": {"fixed": "#8e8e8e"}, "size": 11, "align": "center", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 89, "right": 0.5, "top": 1, "bottom": 93}
+            },
+            {
+              "type": "rectangle",
+              "name": "Fleet",
+              "config": {"text": {"mode": "fixed", "fixed": ""}, "color": {"fixed": "text"}, "size": 14, "align": "center", "valign": "top"},
+              "background": {"color": {"fixed": "#ffffff08"}},
+              "border": {"color": {"fixed": "blue"}, "width": 2, "radius": 10},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 1, "right": 84, "top": 20, "bottom": 32},
+              "connections": [
+                {
+                  "source": {"x": 1.0, "y": 0.5417},
+                  "target": {"x": -1.0, "y": 0.4571},
+                  "targetName": "Proxy",
+                  "path": "straight",
+                  "color": {"fixed": "#8e8e8e"},
+                  "size": {"fixed": 3, "min": 2, "max": 12, "field": "obs_to_server_cap_use"},
+                  "direction": "forward",
+                  "lineStyle": {"style": "solid", "animate": true}
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "name": "fleet title",
+              "config": {"text": {"mode": "fixed", "fixed": "Client fleet"}, "color": {"fixed": "text"}, "size": 15, "align": "center", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 1, "right": 84, "top": 21, "bottom": 72}
+            },
+            {
+              "type": "metric-value",
+              "name": "fleet n",
+              "config": {"text": {"mode": "field", "field": "clients_up", "fixed": ""}, "color": {"fixed": "blue"}, "size": 30, "align": "center", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 1, "right": 84, "top": 29, "bottom": 59}
+            },
+            {
+              "type": "text",
+              "name": "fleet n lbl",
+              "config": {"text": {"mode": "fixed", "fixed": "clients up"}, "color": {"fixed": "#8e8e8e"}, "size": 11, "align": "center", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 1, "right": 84, "top": 41, "bottom": 54}
+            },
+            {
+              "type": "metric-value",
+              "name": "fleet rtt",
+              "config": {
+                "text": {"mode": "field", "field": "client_rtt_avg_seconds", "fixed": ""},
+                "color": {"fixed": "text"},
+                "size": 16,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 1, "right": 84, "top": 48, "bottom": 45}
+            },
+            {
+              "type": "text",
+              "name": "fleet rtt lbl",
+              "config": {"text": {"mode": "fixed", "fixed": "avg smoothed RTT"}, "color": {"fixed": "#8e8e8e"}, "size": 11, "align": "center", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 1, "right": 84, "top": 55, "bottom": 41}
+            },
+            {
+              "type": "metric-value",
+              "name": "fleet rec",
+              "config": {
+                "text": {"mode": "field", "field": "client_reconnects", "fixed": ""},
+                "color": {"fixed": "green"},
+                "size": 14,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 1, "right": 84, "top": 60, "bottom": 36}
+            },
+            {
+              "type": "text",
+              "name": "fleet rec lbl",
+              "config": {"text": {"mode": "fixed", "fixed": "reconnects in range"}, "color": {"fixed": "#8e8e8e"}, "size": 11, "align": "center", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 1, "right": 84, "top": 63.5, "bottom": 32.5}
+            },
+            {
+              "type": "rectangle",
+              "name": "Proxy",
+              "config": {"text": {"mode": "fixed", "fixed": ""}, "color": {"fixed": "text"}, "size": 14, "align": "center", "valign": "top"},
+              "background": {"color": {"fixed": "#ffffff08"}},
+              "border": {"color": {"fixed": "purple"}, "width": 2, "radius": 10},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 33, "right": 35, "top": 12, "bottom": 18},
+              "connections": [
+                {
+                  "source": {"x": 1.0, "y": 0.4571},
+                  "target": {"x": -1.0, "y": 0.5417},
+                  "targetName": "Server",
+                  "path": "straight",
+                  "color": {"fixed": "#8e8e8e", "field": "obs_to_server_drop_ratio"},
+                  "size": {"fixed": 3, "min": 2, "max": 12, "field": "obs_to_server_cap_use"},
+                  "direction": "forward",
+                  "lineStyle": {"style": "solid", "animate": true}
+                },
+                {
+                  "source": {"x": -1.0, "y": -0.2857},
+                  "target": {"x": 1.0, "y": -0.5417},
+                  "targetName": "Fleet",
+                  "path": "straight",
+                  "color": {"fixed": "#8e8e8e", "field": "obs_to_client_drop_ratio"},
+                  "size": {"fixed": 3, "min": 2, "max": 12, "field": "obs_to_client_cap_use"},
+                  "direction": "forward",
+                  "lineStyle": {"style": "solid", "animate": true}
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "name": "proxy title",
+              "config": {"text": {"mode": "fixed", "fixed": "Impairment proxy"}, "color": {"fixed": "text"}, "size": 15, "align": "center", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 33, "right": 35, "top": 13, "bottom": 81}
+            },
+            {
+              "type": "metric-value",
+              "name": "proxy profile",
+              "config": {"text": {"mode": "field", "field": "name", "fixed": ""}, "color": {"fixed": "purple"}, "size": 24, "align": "center", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 33, "right": 35, "top": 19, "bottom": 73}
+            },
+            {
+              "type": "metric-value",
+              "name": "proxy sessions",
+              "config": {"text": {"mode": "field", "field": "proxy_sessions", "fixed": ""}, "color": {"fixed": "text"}, "size": 13, "align": "right", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 56, "right": 36, "top": 13, "bottom": 81}
+            },
+            {
+              "type": "text",
+              "name": "proxy sessions lbl",
+              "config": {"text": {"mode": "fixed", "fixed": "sessions"}, "color": {"fixed": "#8e8e8e"}, "size": 10, "align": "right", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 56, "right": 36, "top": 18, "bottom": 78}
+            },
+            {
+              "type": "text",
+              "name": "hdr ts",
+              "config": {"text": {"mode": "fixed", "fixed": "→ to server"}, "color": {"fixed": "text"}, "size": 12, "align": "center", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 41.5, "right": 46.5, "top": 28, "bottom": 68}
+            },
+            {
+              "type": "text",
+              "name": "hdr tc",
+              "config": {"text": {"mode": "fixed", "fixed": "← to client"}, "color": {"fixed": "text"}, "size": 12, "align": "center", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 53.5, "right": 35.5, "top": 28, "bottom": 68}
+            },
+            {
+              "type": "text",
+              "name": "hdr 41.5",
+              "config": {"text": {"mode": "fixed", "fixed": "config"}, "color": {"fixed": "#8e8e8e"}, "size": 10, "align": "center", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 41.5, "right": 52.5, "top": 32, "bottom": 64}
+            },
+            {
+              "type": "text",
+              "name": "hdr 47.5",
+              "config": {"text": {"mode": "fixed", "fixed": "observed"}, "color": {"fixed": "#8e8e8e"}, "size": 10, "align": "center", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 47.5, "right": 46.5, "top": 32, "bottom": 64}
+            },
+            {
+              "type": "text",
+              "name": "hdr 53.5",
+              "config": {"text": {"mode": "fixed", "fixed": "config"}, "color": {"fixed": "#8e8e8e"}, "size": 10, "align": "center", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 53.5, "right": 41, "top": 32, "bottom": 64}
+            },
+            {
+              "type": "text",
+              "name": "hdr 59",
+              "config": {"text": {"mode": "fixed", "fixed": "observed"}, "color": {"fixed": "#8e8e8e"}, "size": 10, "align": "center", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 59, "right": 35.5, "top": 32, "bottom": 64}
+            },
+            {
+              "type": "text",
+              "name": "row loss",
+              "config": {"text": {"mode": "fixed", "fixed": "loss"}, "color": {"fixed": "#8e8e8e"}, "size": 12, "align": "left", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 34, "right": 58.5, "top": 37, "bottom": 57}
+            },
+            {
+              "type": "metric-value",
+              "name": "cfg_to_server_drop_ratio",
+              "config": {
+                "text": {"mode": "field", "field": "cfg_to_server_drop_ratio", "fixed": ""},
+                "color": {"fixed": "text", "field": "cfg_to_server_drop_ratio"},
+                "size": 13,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 41.5, "right": 52.5, "top": 37, "bottom": 57}
+            },
+            {
+              "type": "metric-value",
+              "name": "obs_to_server_drop_ratio",
+              "config": {
+                "text": {"mode": "field", "field": "obs_to_server_drop_ratio", "fixed": ""},
+                "color": {"fixed": "text", "field": "obs_to_server_drop_ratio"},
+                "size": 13,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 47.5, "right": 46.5, "top": 37, "bottom": 57}
+            },
+            {
+              "type": "metric-value",
+              "name": "cfg_to_client_drop_ratio",
+              "config": {
+                "text": {"mode": "field", "field": "cfg_to_client_drop_ratio", "fixed": ""},
+                "color": {"fixed": "text", "field": "cfg_to_client_drop_ratio"},
+                "size": 13,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 53.5, "right": 41, "top": 37, "bottom": 57}
+            },
+            {
+              "type": "metric-value",
+              "name": "obs_to_client_drop_ratio",
+              "config": {
+                "text": {"mode": "field", "field": "obs_to_client_drop_ratio", "fixed": ""},
+                "color": {"fixed": "text", "field": "obs_to_client_drop_ratio"},
+                "size": 13,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 59, "right": 35.5, "top": 37, "bottom": 57}
+            },
+            {
+              "type": "text",
+              "name": "row latency · p50",
+              "config": {"text": {"mode": "fixed", "fixed": "latency · p50"}, "color": {"fixed": "#8e8e8e"}, "size": 12, "align": "left", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 34, "right": 58.5, "top": 43.2, "bottom": 50.8}
+            },
+            {
+              "type": "metric-value",
+              "name": "cfg_to_server_latency_seconds",
+              "config": {
+                "text": {"mode": "field", "field": "cfg_to_server_latency_seconds", "fixed": ""},
+                "color": {"fixed": "text", "field": "cfg_to_server_latency_seconds"},
+                "size": 13,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 41.5, "right": 52.5, "top": 43.2, "bottom": 50.8}
+            },
+            {
+              "type": "metric-value",
+              "name": "obs_to_server_p50_seconds",
+              "config": {
+                "text": {"mode": "field", "field": "obs_to_server_p50_seconds", "fixed": ""},
+                "color": {"fixed": "text", "field": "obs_to_server_p50_seconds"},
+                "size": 13,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 47.5, "right": 46.5, "top": 43.2, "bottom": 50.8}
+            },
+            {
+              "type": "metric-value",
+              "name": "cfg_to_client_latency_seconds",
+              "config": {
+                "text": {"mode": "field", "field": "cfg_to_client_latency_seconds", "fixed": ""},
+                "color": {"fixed": "text", "field": "cfg_to_client_latency_seconds"},
+                "size": 13,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 53.5, "right": 41, "top": 43.2, "bottom": 50.8}
+            },
+            {
+              "type": "metric-value",
+              "name": "obs_to_client_p50_seconds",
+              "config": {
+                "text": {"mode": "field", "field": "obs_to_client_p50_seconds", "fixed": ""},
+                "color": {"fixed": "text", "field": "obs_to_client_p50_seconds"},
+                "size": 13,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 59, "right": 35.5, "top": 43.2, "bottom": 50.8}
+            },
+            {
+              "type": "text",
+              "name": "row jitter · p95",
+              "config": {"text": {"mode": "fixed", "fixed": "jitter · p95"}, "color": {"fixed": "#8e8e8e"}, "size": 12, "align": "left", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 34, "right": 58.5, "top": 49.400000000000006, "bottom": 44.599999999999994}
+            },
+            {
+              "type": "metric-value",
+              "name": "cfg_to_server_jitter_seconds",
+              "config": {
+                "text": {"mode": "field", "field": "cfg_to_server_jitter_seconds", "fixed": ""},
+                "color": {"fixed": "text", "field": "cfg_to_server_jitter_seconds"},
+                "size": 13,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 41.5, "right": 52.5, "top": 49.400000000000006, "bottom": 44.599999999999994}
+            },
+            {
+              "type": "metric-value",
+              "name": "obs_to_server_p95_seconds",
+              "config": {
+                "text": {"mode": "field", "field": "obs_to_server_p95_seconds", "fixed": ""},
+                "color": {"fixed": "text", "field": "obs_to_server_p95_seconds"},
+                "size": 13,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 47.5, "right": 46.5, "top": 49.400000000000006, "bottom": 44.599999999999994}
+            },
+            {
+              "type": "metric-value",
+              "name": "cfg_to_client_jitter_seconds",
+              "config": {
+                "text": {"mode": "field", "field": "cfg_to_client_jitter_seconds", "fixed": ""},
+                "color": {"fixed": "text", "field": "cfg_to_client_jitter_seconds"},
+                "size": 13,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 53.5, "right": 41, "top": 49.400000000000006, "bottom": 44.599999999999994}
+            },
+            {
+              "type": "metric-value",
+              "name": "obs_to_client_p95_seconds",
+              "config": {
+                "text": {"mode": "field", "field": "obs_to_client_p95_seconds", "fixed": ""},
+                "color": {"fixed": "text", "field": "obs_to_client_p95_seconds"},
+                "size": 13,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 59, "right": 35.5, "top": 49.400000000000006, "bottom": 44.599999999999994}
+            },
+            {
+              "type": "text",
+              "name": "row duplicate",
+              "config": {"text": {"mode": "fixed", "fixed": "duplicate"}, "color": {"fixed": "#8e8e8e"}, "size": 12, "align": "left", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 34, "right": 58.5, "top": 55.60000000000001, "bottom": 38.39999999999999}
+            },
+            {
+              "type": "metric-value",
+              "name": "cfg_to_server_duplicate_ratio",
+              "config": {
+                "text": {"mode": "field", "field": "cfg_to_server_duplicate_ratio", "fixed": ""},
+                "color": {"fixed": "text", "field": "cfg_to_server_duplicate_ratio"},
+                "size": 13,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 41.5, "right": 52.5, "top": 55.60000000000001, "bottom": 38.39999999999999}
+            },
+            {
+              "type": "metric-value",
+              "name": "obs_to_server_duplicate_ratio",
+              "config": {
+                "text": {"mode": "field", "field": "obs_to_server_duplicate_ratio", "fixed": ""},
+                "color": {"fixed": "text", "field": "obs_to_server_duplicate_ratio"},
+                "size": 13,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 47.5, "right": 46.5, "top": 55.60000000000001, "bottom": 38.39999999999999}
+            },
+            {
+              "type": "metric-value",
+              "name": "cfg_to_client_duplicate_ratio",
+              "config": {
+                "text": {"mode": "field", "field": "cfg_to_client_duplicate_ratio", "fixed": ""},
+                "color": {"fixed": "text", "field": "cfg_to_client_duplicate_ratio"},
+                "size": 13,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 53.5, "right": 41, "top": 55.60000000000001, "bottom": 38.39999999999999}
+            },
+            {
+              "type": "metric-value",
+              "name": "obs_to_client_duplicate_ratio",
+              "config": {
+                "text": {"mode": "field", "field": "obs_to_client_duplicate_ratio", "fixed": ""},
+                "color": {"fixed": "text", "field": "obs_to_client_duplicate_ratio"},
+                "size": 13,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 59, "right": 35.5, "top": 55.60000000000001, "bottom": 38.39999999999999}
+            },
+            {
+              "type": "text",
+              "name": "row reorder",
+              "config": {"text": {"mode": "fixed", "fixed": "reorder"}, "color": {"fixed": "#8e8e8e"}, "size": 12, "align": "left", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 34, "right": 58.5, "top": 61.80000000000001, "bottom": 32.19999999999999}
+            },
+            {
+              "type": "metric-value",
+              "name": "cfg_to_server_reorder_ratio",
+              "config": {
+                "text": {"mode": "field", "field": "cfg_to_server_reorder_ratio", "fixed": ""},
+                "color": {"fixed": "text", "field": "cfg_to_server_reorder_ratio"},
+                "size": 13,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 41.5, "right": 52.5, "top": 61.80000000000001, "bottom": 32.19999999999999}
+            },
+            {
+              "type": "metric-value",
+              "name": "obs_to_server_reorder_ratio",
+              "config": {
+                "text": {"mode": "field", "field": "obs_to_server_reorder_ratio", "fixed": ""},
+                "color": {"fixed": "text", "field": "obs_to_server_reorder_ratio"},
+                "size": 13,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 47.5, "right": 46.5, "top": 61.80000000000001, "bottom": 32.19999999999999}
+            },
+            {
+              "type": "metric-value",
+              "name": "cfg_to_client_reorder_ratio",
+              "config": {
+                "text": {"mode": "field", "field": "cfg_to_client_reorder_ratio", "fixed": ""},
+                "color": {"fixed": "text", "field": "cfg_to_client_reorder_ratio"},
+                "size": 13,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 53.5, "right": 41, "top": 61.80000000000001, "bottom": 32.19999999999999}
+            },
+            {
+              "type": "metric-value",
+              "name": "obs_to_client_reorder_ratio",
+              "config": {
+                "text": {"mode": "field", "field": "obs_to_client_reorder_ratio", "fixed": ""},
+                "color": {"fixed": "text", "field": "obs_to_client_reorder_ratio"},
+                "size": 13,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 59, "right": 35.5, "top": 61.80000000000001, "bottom": 32.19999999999999}
+            },
+            {
+              "type": "text",
+              "name": "row bandwidth",
+              "config": {"text": {"mode": "fixed", "fixed": "bandwidth"}, "color": {"fixed": "#8e8e8e"}, "size": 12, "align": "left", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 34, "right": 58.5, "top": 68.00000000000001, "bottom": 25.999999999999986}
+            },
+            {
+              "type": "metric-value",
+              "name": "cfg_to_server_bandwidth_bytes_per_second",
+              "config": {
+                "text": {"mode": "field", "field": "cfg_to_server_bandwidth_bytes_per_second", "fixed": ""},
+                "color": {"fixed": "text", "field": "cfg_to_server_bandwidth_bytes_per_second"},
+                "size": 13,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 41.5, "right": 52.5, "top": 68.00000000000001, "bottom": 25.999999999999986}
+            },
+            {
+              "type": "metric-value",
+              "name": "obs_to_server_bytes_per_second",
+              "config": {
+                "text": {"mode": "field", "field": "obs_to_server_bytes_per_second", "fixed": ""},
+                "color": {"fixed": "text", "field": "obs_to_server_bytes_per_second"},
+                "size": 13,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 47.5, "right": 46.5, "top": 68.00000000000001, "bottom": 25.999999999999986}
+            },
+            {
+              "type": "metric-value",
+              "name": "cfg_to_client_bandwidth_bytes_per_second",
+              "config": {
+                "text": {"mode": "field", "field": "cfg_to_client_bandwidth_bytes_per_second", "fixed": ""},
+                "color": {"fixed": "text", "field": "cfg_to_client_bandwidth_bytes_per_second"},
+                "size": 13,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 53.5, "right": 41, "top": 68.00000000000001, "bottom": 25.999999999999986}
+            },
+            {
+              "type": "metric-value",
+              "name": "obs_to_client_bytes_per_second",
+              "config": {
+                "text": {"mode": "field", "field": "obs_to_client_bytes_per_second", "fixed": ""},
+                "color": {"fixed": "text", "field": "obs_to_client_bytes_per_second"},
+                "size": 13,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 59, "right": 35.5, "top": 68.00000000000001, "bottom": 25.999999999999986}
+            },
+            {
+              "type": "text",
+              "name": "row cap used",
+              "config": {"text": {"mode": "fixed", "fixed": "cap used"}, "color": {"fixed": "#8e8e8e"}, "size": 12, "align": "left", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 34, "right": 58.5, "top": 74.20000000000002, "bottom": 19.799999999999983}
+            },
+            {
+              "type": "text",
+              "name": "dash to_server cap used",
+              "config": {"text": {"mode": "fixed", "fixed": "—"}, "color": {"fixed": "#8e8e8e"}, "size": 12, "align": "center", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 41.5, "right": 52.5, "top": 74.20000000000002, "bottom": 19.799999999999983}
+            },
+            {
+              "type": "metric-value",
+              "name": "obs_to_server_cap_use",
+              "config": {
+                "text": {"mode": "field", "field": "obs_to_server_cap_use", "fixed": ""},
+                "color": {"fixed": "text", "field": "obs_to_server_cap_use"},
+                "size": 13,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 47.5, "right": 46.5, "top": 74.20000000000002, "bottom": 19.799999999999983}
+            },
+            {
+              "type": "text",
+              "name": "dash to_client cap used",
+              "config": {"text": {"mode": "fixed", "fixed": "—"}, "color": {"fixed": "#8e8e8e"}, "size": 12, "align": "center", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 53.5, "right": 41, "top": 74.20000000000002, "bottom": 19.799999999999983}
+            },
+            {
+              "type": "metric-value",
+              "name": "obs_to_client_cap_use",
+              "config": {
+                "text": {"mode": "field", "field": "obs_to_client_cap_use", "fixed": ""},
+                "color": {"fixed": "text", "field": "obs_to_client_cap_use"},
+                "size": 13,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 59, "right": 35.5, "top": 74.20000000000002, "bottom": 19.799999999999983}
+            },
+            {
+              "type": "rectangle",
+              "name": "Server",
+              "config": {"text": {"mode": "fixed", "fixed": ""}, "color": {"fixed": "text"}, "size": 14, "align": "center", "valign": "top"},
+              "background": {"color": {"fixed": "#ffffff08"}},
+              "border": {"color": {"fixed": "green"}, "width": 2, "radius": 10},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 73, "right": 13, "top": 20, "bottom": 32},
+              "connections": [
+                {
+                  "source": {"x": 1.0, "y": 0.0},
+                  "target": {"x": -1.0, "y": 0.0},
+                  "targetName": "Polls",
+                  "path": "straight",
+                  "color": {"fixed": "orange"},
+                  "size": {"fixed": 2, "min": 2, "max": 12},
+                  "direction": "forward",
+                  "lineStyle": {"style": "solid", "animate": false}
+                },
+                {
+                  "source": {"x": 1.0, "y": 0.0},
+                  "target": {"x": -1.0, "y": 0.0},
+                  "targetName": "Uploads",
+                  "path": "straight",
+                  "color": {"fixed": "orange"},
+                  "size": {"fixed": 2, "min": 2, "max": 12},
+                  "direction": "forward",
+                  "lineStyle": {"style": "solid", "animate": false}
+                },
+                {
+                  "source": {"x": 1.0, "y": 0.0},
+                  "target": {"x": -1.0, "y": 0.0},
+                  "targetName": "Pubsub",
+                  "path": "straight",
+                  "color": {"fixed": "orange"},
+                  "size": {"fixed": 2, "min": 2, "max": 12},
+                  "direction": "forward",
+                  "lineStyle": {"style": "solid", "animate": false}
+                },
+                {
+                  "source": {"x": -1.0, "y": -0.5417},
+                  "target": {"x": 1.0, "y": -0.2857},
+                  "targetName": "Proxy",
+                  "path": "straight",
+                  "color": {"fixed": "#8e8e8e"},
+                  "size": {"fixed": 3, "min": 2, "max": 12, "field": "obs_to_client_cap_use"},
+                  "direction": "forward",
+                  "lineStyle": {"style": "solid", "animate": true}
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "name": "server title",
+              "config": {"text": {"mode": "fixed", "fixed": "QUIC server"}, "color": {"fixed": "text"}, "size": 15, "align": "center", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 73, "right": 13, "top": 21, "bottom": 72}
+            },
+            {
+              "type": "metric-value",
+              "name": "server conns",
+              "config": {"text": {"mode": "field", "field": "server_conns", "fixed": ""}, "color": {"fixed": "green"}, "size": 30, "align": "center", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 73, "right": 13, "top": 29, "bottom": 59}
+            },
+            {
+              "type": "text",
+              "name": "server conns lbl",
+              "config": {"text": {"mode": "fixed", "fixed": "QUIC connections"}, "color": {"fixed": "#8e8e8e"}, "size": 11, "align": "center", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 73, "right": 13, "top": 41, "bottom": 54}
+            },
+            {
+              "type": "metric-value",
+              "name": "server subs",
+              "config": {"text": {"mode": "field", "field": "server_subs", "fixed": ""}, "color": {"fixed": "text"}, "size": 16, "align": "center", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 73, "right": 13, "top": 48, "bottom": 45}
+            },
+            {
+              "type": "text",
+              "name": "server subs lbl",
+              "config": {"text": {"mode": "fixed", "fixed": "pubsub subscribers"}, "color": {"fixed": "#8e8e8e"}, "size": 11, "align": "center", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 73, "right": 13, "top": 55, "bottom": 41}
+            },
+            {
+              "type": "text",
+              "name": "server note",
+              "config": {"text": {"mode": "fixed", "fixed": "HTTP/3 + WebTransport"}, "color": {"fixed": "#8e8e8e"}, "size": 11, "align": "center", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 73, "right": 13, "top": 60, "bottom": 33}
+            },
+            {
+              "type": "rectangle",
+              "name": "Polls",
+              "config": {"text": {"mode": "fixed", "fixed": ""}, "color": {"fixed": "text"}, "size": 14, "align": "center", "valign": "top"},
+              "background": {"color": {"fixed": "#ffffff08"}},
+              "border": {"color": {"fixed": "orange"}, "width": 2, "radius": 10},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 89, "right": 0.5, "top": 10, "bottom": 70},
+              "connections": []
+            },
+            {
+              "type": "text",
+              "name": "Polls title",
+              "config": {"text": {"mode": "fixed", "fixed": "HTTP/3 polls"}, "color": {"fixed": "text"}, "size": 12, "align": "center", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 89, "right": 0.5, "top": 11, "bottom": 84}
+            },
+            {
+              "type": "metric-value",
+              "name": "Polls val",
+              "config": {"text": {"mode": "field", "field": "poll_rps", "fixed": ""}, "color": {"fixed": "orange"}, "size": 18, "align": "center", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 89, "right": 0.5, "top": 16, "bottom": 76}
+            },
+            {
+              "type": "text",
+              "name": "Polls note",
+              "config": {"text": {"mode": "fixed", "fixed": "/state · /config"}, "color": {"fixed": "#8e8e8e"}, "size": 10, "align": "center", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 89, "right": 0.5, "top": 24, "bottom": 71}
+            },
+            {
+              "type": "rectangle",
+              "name": "Uploads",
+              "config": {"text": {"mode": "fixed", "fixed": ""}, "color": {"fixed": "text"}, "size": 14, "align": "center", "valign": "top"},
+              "background": {"color": {"fixed": "#ffffff08"}},
+              "border": {"color": {"fixed": "orange"}, "width": 2, "radius": 10},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 89, "right": 0.5, "top": 35, "bottom": 45},
+              "connections": []
+            },
+            {
+              "type": "text",
+              "name": "Uploads title",
+              "config": {"text": {"mode": "fixed", "fixed": "HTTP/3 uploads"}, "color": {"fixed": "text"}, "size": 12, "align": "center", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 89, "right": 0.5, "top": 36, "bottom": 59}
+            },
+            {
+              "type": "metric-value",
+              "name": "Uploads val",
+              "config": {
+                "text": {"mode": "field", "field": "upload_bytes_per_second", "fixed": ""},
+                "color": {"fixed": "orange"},
+                "size": 18,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 89, "right": 0.5, "top": 41, "bottom": 51}
+            },
+            {
+              "type": "text",
+              "name": "Uploads note",
+              "config": {"text": {"mode": "fixed", "fixed": "streamed + SHA-256"}, "color": {"fixed": "#8e8e8e"}, "size": 10, "align": "center", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 89, "right": 0.5, "top": 49, "bottom": 46}
+            },
+            {
+              "type": "rectangle",
+              "name": "Pubsub",
+              "config": {"text": {"mode": "fixed", "fixed": ""}, "color": {"fixed": "text"}, "size": 14, "align": "center", "valign": "top"},
+              "background": {"color": {"fixed": "#ffffff08"}},
+              "border": {"color": {"fixed": "orange"}, "width": 2, "radius": 10},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 89, "right": 0.5, "top": 60, "bottom": 20},
+              "connections": []
+            },
+            {
+              "type": "text",
+              "name": "Pubsub title",
+              "config": {"text": {"mode": "fixed", "fixed": "WebTransport pubsub"}, "color": {"fixed": "text"}, "size": 12, "align": "center", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 89, "right": 0.5, "top": 61, "bottom": 34}
+            },
+            {
+              "type": "metric-value",
+              "name": "Pubsub val",
+              "config": {
+                "text": {"mode": "field", "field": "pubsub_msgs_pps", "fixed": ""},
+                "color": {"fixed": "orange"},
+                "size": 18,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 89, "right": 0.5, "top": 66, "bottom": 26}
+            },
+            {
+              "type": "text",
+              "name": "Pubsub note",
+              "config": {"text": {"mode": "fixed", "fixed": "datagrams · streams"}, "color": {"fixed": "#8e8e8e"}, "size": 10, "align": "center", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 89, "right": 0.5, "top": 74, "bottom": 21}
+            },
+            {
+              "type": "rectangle",
+              "name": "Prometheus",
+              "config": {"text": {"mode": "fixed", "fixed": ""}, "color": {"fixed": "text"}, "size": 14, "align": "center", "valign": "top"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "#5f6670"}, "width": 2, "radius": 10},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 41, "right": 43, "top": 88, "bottom": 1},
+              "connections": [
+                {
+                  "source": {"x": -1.0, "y": 0.0},
+                  "target": {"x": 0.0, "y": -1.0},
+                  "targetName": "Fleet",
+                  "path": "straight",
+                  "color": {"fixed": "#8e8e8e", "field": "up_client"},
+                  "size": {"fixed": 1, "min": 2, "max": 12},
+                  "direction": "forward",
+                  "lineStyle": {"style": "dashed", "animate": false}
+                },
+                {
+                  "source": {"x": 0.0, "y": 1.0},
+                  "target": {"x": 0.0, "y": -1.0},
+                  "targetName": "Proxy",
+                  "path": "straight",
+                  "color": {"fixed": "#8e8e8e", "field": "up_proxy"},
+                  "size": {"fixed": 1, "min": 2, "max": 12},
+                  "direction": "forward",
+                  "lineStyle": {"style": "dashed", "animate": false}
+                },
+                {
+                  "source": {"x": 1.0, "y": 0.0},
+                  "target": {"x": 0.0, "y": -1.0},
+                  "targetName": "Server",
+                  "path": "straight",
+                  "color": {"fixed": "#8e8e8e", "field": "up_server"},
+                  "size": {"fixed": 1, "min": 2, "max": 12},
+                  "direction": "forward",
+                  "lineStyle": {"style": "dashed", "animate": false}
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "name": "prom title",
+              "config": {
+                "text": {"mode": "fixed", "fixed": "Prometheus · scrapes every 5s"},
+                "color": {"fixed": "#8e8e8e"},
+                "size": 11,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 41, "right": 43, "top": 88, "bottom": 1}
+            },
+            {
+              "type": "metric-value",
+              "name": "in ts bps",
+              "config": {
+                "text": {"mode": "field", "field": "obs_to_server_bytes_per_second", "fixed": ""},
+                "color": {"fixed": "text"},
+                "size": 13,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 16.5, "right": 67.5, "top": 22, "bottom": 73}
+            },
+            {
+              "type": "metric-value",
+              "name": "in ts pps",
+              "config": {
+                "text": {"mode": "field", "field": "obs_to_server_offered_pps", "fixed": ""},
+                "color": {"fixed": "#8e8e8e"},
+                "size": 11,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 16.5, "right": 67.5, "top": 26, "bottom": 70}
+            },
+            {
+              "type": "text",
+              "name": "out ts lbl",
+              "config": {"text": {"mode": "fixed", "fixed": "delivered"}, "color": {"fixed": "#8e8e8e"}, "size": 10, "align": "center", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 65, "right": 27, "top": 22, "bottom": 74}
+            },
+            {
+              "type": "metric-value",
+              "name": "out ts pps",
+              "config": {
+                "text": {"mode": "field", "field": "obs_to_server_delivered_pps", "fixed": ""},
+                "color": {"fixed": "text", "field": "obs_to_server_drop_ratio"},
+                "size": 12,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 65, "right": 27, "top": 25.5, "bottom": 70}
+            },
+            {
+              "type": "metric-value",
+              "name": "in tc bps",
+              "config": {
+                "text": {"mode": "field", "field": "obs_to_client_bytes_per_second", "fixed": ""},
+                "color": {"fixed": "text"},
+                "size": 12,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 65, "right": 27, "top": 58, "bottom": 37}
+            },
+            {
+              "type": "text",
+              "name": "in tc lbl",
+              "config": {"text": {"mode": "fixed", "fixed": "offered"}, "color": {"fixed": "#8e8e8e"}, "size": 10, "align": "center", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 65, "right": 27, "top": 62, "bottom": 34}
+            },
+            {
+              "type": "metric-value",
+              "name": "out tc pps",
+              "config": {
+                "text": {"mode": "field", "field": "obs_to_client_delivered_pps", "fixed": ""},
+                "color": {"fixed": "text", "field": "obs_to_client_drop_ratio"},
+                "size": 12,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 16.5, "right": 67.5, "top": 58.5, "bottom": 37}
+            },
+            {
+              "type": "text",
+              "name": "out tc lbl",
+              "config": {"text": {"mode": "fixed", "fixed": "delivered to devices"}, "color": {"fixed": "#8e8e8e"}, "size": 10, "align": "center", "valign": "middle"},
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 16.5, "right": 67.5, "top": 62.5, "bottom": 33.5}
+            },
+            {
+              "type": "text",
+              "name": "legend",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": "Line colour = loss the proxy actually applied (green < 1%, yellow < 5%, orange < 10%, red ≥ 10%). Line width = share of the profile's bandwidth cap in use. Grey lines are traffic before impairment; dashed = Prometheus scrapes (red if a target is down)."
+                },
+                "color": {"fixed": "#8e8e8e"},
+                "size": 10,
+                "align": "left",
+                "valign": "middle"
+              },
+              "background": {"color": {"fixed": "transparent"}},
+              "border": {"color": {"fixed": "transparent"}, "width": 0},
+              "constraint": {"horizontal": "scale", "vertical": "scale"},
+              "placement": {"left": 72.5, "right": 0.5, "top": 83, "bottom": 1.5}
+            }
+          ],
+          "background": {"color": {"fixed": "transparent"}},
+          "border": {"color": {"fixed": "transparent"}},
+          "constraint": {"horizontal": "left", "vertical": "top"},
+          "placement": {"left": 0, "top": 0, "width": 100, "height": 100, "rotation": 0}
+        }
+      }
+    },
     {
       "id": 100,
       "type": "row",
       "title": "At a glance",
       "collapsed": false,
-      "gridPos": {"x": 0, "y": 5, "w": 24, "h": 1}
+      "gridPos": {"x": 0, "y": 25, "w": 24, "h": 1}
     },
     {
       "id": 1010,
       "type": "text",
       "title": "",
-      "gridPos": {"x": 0, "y": 6, "w": 24, "h": 2},
+      "gridPos": {"x": 0, "y": 26, "w": 24, "h": 2},
       "options": {
         "mode": "markdown",
         "content": "Six tiles showing the overall health of the system. If everything else is healthy, **Reconnects** stays at 0 and **Drop rate** tracks whatever the active profile is configured for."
@@ -142,7 +1561,7 @@
       "type": "stat",
       "title": "Active QUIC connections",
       "description": "Number of client devices currently connected to the server over QUIC. Each device keeps one connection open, even though it runs three different workloads (pubsub, uploads, polling) over it. With a 10-client fleet you should see 10.",
-      "gridPos": {"x": 0, "y": 8, "w": 4, "h": 4},
+      "gridPos": {"x": 0, "y": 28, "w": 4, "h": 4},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [{"refId": "A", "expr": "quixiot_server_connections_active"}],
       "fieldConfig": {
@@ -165,7 +1584,7 @@
       "type": "stat",
       "title": "Pubsub subscribers",
       "description": "How many subscribers the server is fanning messages out to, summed across all topics. Every `subscriber` or `mixed`-role client adds one per topic it joins.",
-      "gridPos": {"x": 4, "y": 8, "w": 4, "h": 4},
+      "gridPos": {"x": 4, "y": 28, "w": 4, "h": 4},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [{"refId": "A", "expr": "sum(quixiot_server_pubsub_subscribers)"}],
       "fieldConfig": {
@@ -182,7 +1601,7 @@
       "type": "stat",
       "title": "Active proxy sessions",
       "description": "Number of client↔server flows the impairment proxy is tracking right now. One session per client. Sessions are evicted after 5 minutes of no traffic.",
-      "gridPos": {"x": 8, "y": 8, "w": 4, "h": 4},
+      "gridPos": {"x": 8, "y": 28, "w": 4, "h": 4},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [{"refId": "A", "expr": "quixiot_proxy_sessions_active"}],
       "fieldConfig": {
@@ -199,7 +1618,7 @@
       "type": "stat",
       "title": "Reconnects (1m rate)",
       "description": "Rate at which clients have had to tear down their QUIC connection and redo the handshake, averaged over the last minute. This is the headline QUIC-resilience number: it should stay at 0 even on `flaky` (15% loss). Anything above zero means the connection broke and had to be rebuilt.",
-      "gridPos": {"x": 12, "y": 8, "w": 4, "h": 4},
+      "gridPos": {"x": 12, "y": 28, "w": 4, "h": 4},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [{"refId": "A", "expr": "sum(rate(quixiot_client_reconnects_total[1m]))"}],
       "fieldConfig": {
@@ -224,7 +1643,7 @@
       "type": "stat",
       "title": "Drop rate to_server",
       "description": "Fraction of client→server packets the proxy is dropping right now (1-minute window). Should fluctuate around the profile's configured `drop_probability` — e.g. ~15% on `flaky`, ~0.2% on `wifi-good`.",
-      "gridPos": {"x": 16, "y": 8, "w": 4, "h": 4},
+      "gridPos": {"x": 16, "y": 28, "w": 4, "h": 4},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [{
         "refId": "A",
@@ -253,7 +1672,7 @@
       "type": "stat",
       "title": "Throughput",
       "description": "Total bytes/sec flowing through the proxy, both directions combined (1-minute window). Dominated by file uploads when the uploader role is active; otherwise dominated by pubsub datagrams and poll responses.",
-      "gridPos": {"x": 20, "y": 8, "w": 4, "h": 4},
+      "gridPos": {"x": 20, "y": 28, "w": 4, "h": 4},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [{"refId": "A", "expr": "sum(rate(quixiot_proxy_bytes_total[1m]))"}],
       "fieldConfig": {
@@ -270,7 +1689,7 @@
       "type": "timeseries",
       "title": "One QUIC connection, three workloads (server bytes by surface)",
       "description": "The experiment's thesis in one chart: a single QUIC connection per client simultaneously carries **three independent workloads**, stacked here so you can see the mix in real time:\n\n- `h3` — plain HTTP/3 (state polls + file upload payload)\n- `wt_stream` — WebTransport reliable streams (pubsub commands, control)\n- `wt_datagram` — WebTransport datagrams (unreliable telemetry)\n\nAll three ride over one `net.PacketConn` and share congestion control, loss recovery, and the keepalive. Head-of-line blocking is contained within each QUIC stream — a slow upload never blocks a datagram.",
-      "gridPos": {"x": 0, "y": 12, "w": 24, "h": 7},
+      "gridPos": {"x": 0, "y": 32, "w": 24, "h": 7},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [{
         "refId": "A",
@@ -293,13 +1712,13 @@
       "type": "row",
       "title": "What the proxy is doing to the network",
       "collapsed": false,
-      "gridPos": {"x": 0, "y": 19, "w": 24, "h": 1}
+      "gridPos": {"x": 0, "y": 39, "w": 24, "h": 1}
     },
     {
       "id": 1020,
       "type": "text",
       "title": "",
-      "gridPos": {"x": 0, "y": 20, "w": 24, "h": 2},
+      "gridPos": {"x": 0, "y": 40, "w": 24, "h": 2},
       "options": {
         "mode": "markdown",
         "content": "The impairment proxy sits between each client and the server and simulates a flaky network link according to the active profile YAML (`configs/proxy-*.yaml`). These panels show **what the proxy is actually doing** — compare against the profile's configured `drop_probability`, `latency`, `jitter`, and `bandwidth` values."
@@ -310,7 +1729,7 @@
       "type": "timeseries",
       "title": "Drop rate by direction",
       "description": "Observed packet-drop rate, split by direction:\n- `to_server` = uplink (client → server)\n- `to_client` = downlink (server → client)\n\nCompare with the profile's configured `drop_probability` (shown as reference lines): the live value naturally fluctuates around it. Threshold bands: green < 1%, yellow 1–5%, orange 5–10%, red > 10%.",
-      "gridPos": {"x": 0, "y": 22, "w": 12, "h": 8},
+      "gridPos": {"x": 0, "y": 42, "w": 12, "h": 8},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [{
         "refId": "A",
@@ -348,7 +1767,7 @@
       "type": "heatmap",
       "title": "Enforced delay distribution",
       "description": "Heatmap of the latency the proxy adds to each packet, **aggregated across both directions** (uplink + downlink). Each profile sets a base `latency` plus a ±`jitter` range — you'll see a band centered on `latency` with width ≈ 2·`jitter`. For a per-direction view, use the `Direction` variable to filter.",
-      "gridPos": {"x": 12, "y": 22, "w": 12, "h": 8},
+      "gridPos": {"x": 12, "y": 42, "w": 12, "h": 8},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [{
         "refId": "A",
@@ -372,7 +1791,7 @@
       "type": "timeseries",
       "title": "Packets/sec by direction",
       "description": "UDP packets/sec through the proxy, stacked by direction. The shape tells you what the workload is doing: chatty pubsub = high steady rate; file upload = fewer but larger packets (see bytes/sec for that axis).",
-      "gridPos": {"x": 0, "y": 30, "w": 12, "h": 7},
+      "gridPos": {"x": 0, "y": 50, "w": 12, "h": 7},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [{
         "refId": "A",
@@ -394,7 +1813,7 @@
       "type": "timeseries",
       "title": "Drops / dupes / reorders rate",
       "description": "Per-second count of each impairment the proxy applied, split by direction. Not every profile enables all three — `wifi-good` only drops occasionally; `flaky` applies all of them, which is why it's called flaky.",
-      "gridPos": {"x": 12, "y": 30, "w": 12, "h": 7},
+      "gridPos": {"x": 12, "y": 50, "w": 12, "h": 7},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {"refId": "A", "expr": "sum by(direction) (rate(quixiot_proxy_dropped_total{direction=~\"$direction\"}[$__rate_interval]))", "legendFormat": "drop {{direction}}"},
@@ -417,13 +1836,13 @@
       "type": "row",
       "title": "Does the connection survive?",
       "collapsed": false,
-      "gridPos": {"x": 0, "y": 37, "w": 24, "h": 1}
+      "gridPos": {"x": 0, "y": 57, "w": 24, "h": 1}
     },
     {
       "id": 1030,
       "type": "text",
       "title": "",
-      "gridPos": {"x": 0, "y": 38, "w": 24, "h": 2},
+      "gridPos": {"x": 0, "y": 58, "w": 24, "h": 2},
       "options": {
         "mode": "markdown",
         "content": "The key question for a lossy link: **can one QUIC connection stay up despite continuous packet loss?** QUIC is supposed to tolerate loss transparently — it retransmits lost data on reliable streams and keeps the connection alive via keepalive frames. Reconnects should stay at **zero** through every profile; handshakes should happen only at startup."
@@ -434,7 +1853,7 @@
       "type": "heatmap",
       "title": "Client handshake duration",
       "description": "How long QUIC+TLS took to establish, per client. Each client does this twice at startup: once for HTTP/3 and once for WebTransport (unless coalesced onto a single connection, which this build does). After the startup burst you should see nothing — any later activity means something reconnected.",
-      "gridPos": {"x": 0, "y": 40, "w": 12, "h": 8},
+      "gridPos": {"x": 0, "y": 60, "w": 12, "h": 8},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [{
         "refId": "A",
@@ -455,7 +1874,7 @@
       "type": "timeseries",
       "title": "RTT (smoothed) per client",
       "description": "QUIC's internal estimate of round-trip time, per client, from `quic.Connection.ConnectionState()`. On a lossy link this should stay stable — QUIC's congestion control dampens single-packet jitter. If RTT spikes with every drop, something is off.",
-      "gridPos": {"x": 12, "y": 40, "w": 12, "h": 8},
+      "gridPos": {"x": 12, "y": 60, "w": 12, "h": 8},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [{
         "refId": "A",
@@ -477,7 +1896,7 @@
       "type": "timeseries",
       "title": "Handshakes vs reconnects (cumulative)",
       "description": "Cumulative counts, not rates:\n- **handshakes** (blue) — grows once per client at startup (or twice if H3 and WT aren't coalesced). Should be flat after that.\n- **reconnects** (red) — should stay flat at 0 for the entire run. Any growth means a client had to rebuild its connection.",
-      "gridPos": {"x": 0, "y": 48, "w": 12, "h": 7},
+      "gridPos": {"x": 0, "y": 68, "w": 12, "h": 7},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {"refId": "A", "expr": "sum(quixiot_client_handshake_duration_seconds_count{client_id=~\"$client_id\"})", "legendFormat": "handshakes"},
@@ -500,7 +1919,7 @@
       "type": "stat",
       "title": "Reconnects in selected range",
       "description": "Total reconnects across all selected clients within the dashboard's time range. Zero is the healthy value — any non-zero number means a connection broke and had to be rebuilt, i.e. QUIC's loss recovery failed.",
-      "gridPos": {"x": 12, "y": 48, "w": 6, "h": 7},
+      "gridPos": {"x": 12, "y": 68, "w": 6, "h": 7},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [{"refId": "A", "expr": "sum(increase(quixiot_client_reconnects_total{client_id=~\"$client_id\"}[$__range]))"}],
       "fieldConfig": {
@@ -518,7 +1937,7 @@
       "type": "stat",
       "title": "Median handshake (ms)",
       "description": "Median time to complete the QUIC+TLS handshake, computed from the histogram. Because QUIC finishes the handshake in 1 RTT (vs 2-3 for TLS-over-TCP), this value tracks the active profile's RTT. For example on `cellular-3g` (~180 ms RTT) expect ~200 ms; on `satellite` (~1200 ms RTT) expect ~1200 ms.",
-      "gridPos": {"x": 18, "y": 48, "w": 6, "h": 7},
+      "gridPos": {"x": 18, "y": 68, "w": 6, "h": 7},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [{
         "refId": "A",
@@ -540,13 +1959,13 @@
       "type": "row",
       "title": "Real-time messages (pubsub)",
       "collapsed": false,
-      "gridPos": {"x": 0, "y": 55, "w": 24, "h": 1}
+      "gridPos": {"x": 0, "y": 75, "w": 24, "h": 1}
     },
     {
       "id": 1040,
       "type": "text",
       "title": "",
-      "gridPos": {"x": 0, "y": 56, "w": 24, "h": 2},
+      "gridPos": {"x": 0, "y": 76, "w": 24, "h": 2},
       "options": {
         "mode": "markdown",
         "content": "WebTransport multiplexes many independent streams plus fire-and-forget **datagrams** onto one QUIC connection. Clients publish and subscribe on named topics. Datagrams are fast but unreliable — dropped datagrams are **not** retransmitted (the tradeoff is lower latency). Streams are reliable but subject to head-of-line blocking within each stream."
@@ -557,7 +1976,7 @@
       "type": "timeseries",
       "title": "Datagrams in/out by topic",
       "description": "Datagram rate on each WebTransport session, split by direction:\n- `out` = this client publishing\n- `in` = this client receiving (delivered by the broker)\n\nPer-topic breakdown comes from the `topic` variable.",
-      "gridPos": {"x": 0, "y": 58, "w": 12, "h": 8},
+      "gridPos": {"x": 0, "y": 78, "w": 12, "h": 8},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [{
         "refId": "A",
@@ -579,7 +1998,7 @@
       "type": "timeseries",
       "title": "Datagram delivery loss % by topic",
       "description": "**One-way** delivery loss, not round-trip. Computed: `(out − in) / out` across all selected clients — how many published datagrams failed to reach subscribers. Treats the fleet as one broadcast domain: if any publisher sends `N` datagrams on a topic, subscribers should collectively receive `N × subscribers`. Expect near-zero on `wifi-good`, visible gaps on `flaky`. This is the headline contrast vs reliable streams, whose loss is always 0 (retransmitted).",
-      "gridPos": {"x": 12, "y": 58, "w": 12, "h": 8},
+      "gridPos": {"x": 12, "y": 78, "w": 12, "h": 8},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [{
         "refId": "A",
@@ -601,7 +2020,7 @@
       "type": "timeseries",
       "title": "Publish-to-receive latency p50/p95/p99",
       "description": "Wall-clock time from when a publisher stamped a message to when the subscriber received it. Because a `mixed`-role client is both publisher and subscriber on the same process, there's no clock skew. Mixes both datagram and stream surfaces — the stream tail shows retransmissions under loss.",
-      "gridPos": {"x": 0, "y": 66, "w": 12, "h": 8},
+      "gridPos": {"x": 0, "y": 86, "w": 12, "h": 8},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {"refId": "A", "expr": "histogram_quantile(0.5, sum by (le) (rate(quixiot_client_publish_latency_seconds_bucket{client_id=~\"$client_id\"}[$__rate_interval])))", "legendFormat": "p50"},
@@ -623,7 +2042,7 @@
       "type": "timeseries",
       "title": "Pubsub drops by reason / surface",
       "description": "When the server can't keep up delivering to a subscriber, it drops messages rather than block:\n- `surface` — whether the drop was on the datagram path or a stream.\n- `reason` — why (queue_full, closed, oversize, …).\n\nDatagram drops are expected under heavy load; stream drops indicate a slow subscriber.",
-      "gridPos": {"x": 12, "y": 66, "w": 12, "h": 8},
+      "gridPos": {"x": 12, "y": 86, "w": 12, "h": 8},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [{
         "refId": "A",
@@ -646,13 +2065,13 @@
       "type": "row",
       "title": "File uploads & state polls",
       "collapsed": false,
-      "gridPos": {"x": 0, "y": 74, "w": 24, "h": 1}
+      "gridPos": {"x": 0, "y": 94, "w": 24, "h": 1}
     },
     {
       "id": 1050,
       "type": "text",
       "title": "",
-      "gridPos": {"x": 0, "y": 75, "w": 24, "h": 2},
+      "gridPos": {"x": 0, "y": 95, "w": 24, "h": 2},
       "options": {
         "mode": "markdown",
         "content": "The other two workloads sharing the same QUIC connection: streaming **file uploads** (`POST /files/*`, body verified with SHA-256) and stateless **polling** (`GET /state` and `GET /config/{id}` on a ticker). The latency tail tells you how each profile impacts bulk transfer vs small request/response."
@@ -663,7 +2082,7 @@
       "type": "timeseries",
       "title": "Request rate by path",
       "description": "Server-side HTTP/3 requests per second, broken down by method, path, and HTTP status:\n- `/state` — client poller hits it on a ticker\n- `/config/{clientID}` — per-client config endpoint\n- `/files/{name}` — file upload target\n- `/metrics` — Prometheus scraping the server's in-band endpoint",
-      "gridPos": {"x": 0, "y": 77, "w": 12, "h": 7},
+      "gridPos": {"x": 0, "y": 97, "w": 12, "h": 7},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [{
         "refId": "A",
@@ -685,7 +2104,7 @@
       "type": "timeseries",
       "title": "Server request latency p50/p95/p99",
       "description": "Server-side latency per HTTP/3 handler, split by path. Measured from request arrival to response written. p99 is more sensitive to tail effects from packet loss and bandwidth caps.",
-      "gridPos": {"x": 12, "y": 77, "w": 12, "h": 7},
+      "gridPos": {"x": 12, "y": 97, "w": 12, "h": 7},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {"refId": "A", "expr": "histogram_quantile(0.5, sum by (le, path) (rate(quixiot_server_http_request_duration_seconds_bucket[$__rate_interval])))", "legendFormat": "p50 {{path}}"},
@@ -707,7 +2126,7 @@
       "type": "timeseries",
       "title": "Upload payload bytes/sec (application-layer)",
       "description": "Payload bytes/sec **handed to the server's upload handler**, from `quixiot_server_upload_bytes`. This is application-layer data — smaller than what crosses the wire (QUIC + HTTP/3 framing, plus retransmissions). For raw wire bytes see *Bytes/sec by direction* in the proxy row. Shape: steep ramps during each upload, flat between.",
-      "gridPos": {"x": 0, "y": 84, "w": 12, "h": 6},
+      "gridPos": {"x": 0, "y": 104, "w": 12, "h": 6},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [{
         "refId": "A",
@@ -729,7 +2148,7 @@
       "type": "heatmap",
       "title": "Upload duration distribution",
       "description": "Heatmap of how long each upload took, from the server's upload handler. Under loss and bandwidth caps the distribution shifts right — `satellite` and `flaky` produce long tails here.",
-      "gridPos": {"x": 12, "y": 84, "w": 12, "h": 6},
+      "gridPos": {"x": 12, "y": 104, "w": 12, "h": 6},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [{
         "refId": "A",
@@ -750,7 +2169,7 @@
       "type": "timeseries",
       "title": "Client-measured poll duration p50/p95/p99",
       "description": "How long a single poll (`GET /state` or `GET /config/{id}`) took, **measured from the client side** — so it includes the network round-trip, not just server handler time. Compare with *Server request latency* above: the delta is roughly the RTT plus any queuing in the proxy. Under `satellite` (~600 ms RTT) the gap is obvious.",
-      "gridPos": {"x": 0, "y": 90, "w": 12, "h": 6},
+      "gridPos": {"x": 0, "y": 110, "w": 12, "h": 6},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {"refId": "A", "expr": "histogram_quantile(0.5, sum by (le) (rate(quixiot_client_poll_duration_seconds_bucket{client_id=~\"$client_id\"}[$__rate_interval])))", "legendFormat": "p50"},
@@ -772,7 +2191,7 @@
       "type": "timeseries",
       "title": "Client-measured upload duration p50/p95/p99",
       "description": "Total time each upload took, **measured at the client** from request issue to server response received. This includes request upload, server write + SHA-256, and response download. Compare with the server-side *Upload duration distribution*: the gap is network transfer time — most dramatic on `satellite` (high RTT) and `flaky` (loss-driven retransmissions).",
-      "gridPos": {"x": 12, "y": 90, "w": 12, "h": 6},
+      "gridPos": {"x": 12, "y": 110, "w": 12, "h": 6},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {"refId": "A", "expr": "histogram_quantile(0.5, sum by (le) (rate(quixiot_client_upload_duration_seconds_bucket{client_id=~\"$client_id\"}[$__rate_interval])))", "legendFormat": "p50"},
@@ -795,13 +2214,13 @@
       "type": "row",
       "title": "Proxy internals (advanced)",
       "collapsed": false,
-      "gridPos": {"x": 0, "y": 96, "w": 24, "h": 1}
+      "gridPos": {"x": 0, "y": 116, "w": 24, "h": 1}
     },
     {
       "id": 1060,
       "type": "text",
       "title": "",
-      "gridPos": {"x": 0, "y": 97, "w": 24, "h": 2},
+      "gridPos": {"x": 0, "y": 117, "w": 24, "h": 2},
       "options": {
         "mode": "markdown",
         "content": "Deeper diagnostics for the impairment proxy — raw byte rates, session lifecycle, and enforced-delay percentiles. Mostly useful when sanity-checking that the proxy is actually doing what the active profile says it should."
@@ -812,7 +2231,7 @@
       "type": "timeseries",
       "title": "Bytes/sec by direction",
       "description": "Raw UDP bytes/sec through the proxy, per direction. Uploads dominate `to_server`; pubsub delivery and poll responses dominate `to_client`.",
-      "gridPos": {"x": 0, "y": 99, "w": 8, "h": 6},
+      "gridPos": {"x": 0, "y": 119, "w": 8, "h": 6},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [{
         "refId": "A",
@@ -834,7 +2253,7 @@
       "type": "timeseries",
       "title": "Sessions over time (active / cumulative)",
       "description": "- **active** (left axis) — proxy NAT entries currently open (gauge). Plateaus at the fleet size.\n- **total (cumulative)** (right axis) — every session the proxy has ever tracked in this run (counter). Grows by one per new client; should be flat once the fleet is fully up. If it keeps climbing, NAT entries are cycling (which usually means reconnects).\n\nThe two series are on separate Y-axes so the cumulative counter doesn't dwarf the active gauge.",
-      "gridPos": {"x": 8, "y": 99, "w": 8, "h": 6},
+      "gridPos": {"x": 8, "y": 119, "w": 8, "h": 6},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {"refId": "A", "expr": "quixiot_proxy_sessions_active", "legendFormat": "active"},
@@ -871,7 +2290,7 @@
       "type": "timeseries",
       "title": "Enforced delay p50/p95/p99",
       "description": "Percentiles of the latency the proxy adds per packet, split by direction. p50 is near `latency`; p99 is near `latency + jitter`.",
-      "gridPos": {"x": 16, "y": 99, "w": 8, "h": 6},
+      "gridPos": {"x": 16, "y": 119, "w": 8, "h": 6},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {"refId": "A", "expr": "histogram_quantile(0.5, sum by (le, direction) (rate(quixiot_proxy_enforced_delay_seconds_bucket{direction=~\"$direction\"}[$__rate_interval])))", "legendFormat": "p50 {{direction}}"},
@@ -894,13 +2313,13 @@
       "type": "row",
       "title": "Glossary",
       "collapsed": true,
-      "gridPos": {"x": 0, "y": 105, "w": 24, "h": 1},
+      "gridPos": {"x": 0, "y": 125, "w": 24, "h": 1},
       "panels": [
         {
           "id": 1070,
           "type": "text",
           "title": "",
-          "gridPos": {"x": 0, "y": 106, "w": 24, "h": 14},
+          "gridPos": {"x": 0, "y": 126, "w": 24, "h": 14},
           "options": {
             "mode": "markdown",
             "content": "### Glossary\n\n- **QUIC** — Transport protocol used by HTTP/3. Runs on UDP. Identifies each connection with a Connection ID (not an IP:port tuple), which is why it survives path changes like phone ↔ wifi.\n- **HTTP/3** — HTTP semantics running over QUIC. Plain request/response, same as HTTP/2 — different transport.\n- **WebTransport** — An API on top of HTTP/3 that exposes many bidirectional streams plus **datagrams** on one QUIC connection. Cheaper than opening separate connections per stream.\n- **Stream** — A reliable, in-order byte pipe within a QUIC connection. Loss on a stream is retransmitted. Multiple streams on one connection don't block each other (no head-of-line blocking between streams).\n- **Datagram** — An unreliable, unordered, length-delimited message within a QUIC connection. Lost datagrams are **not** retransmitted. Tradeoff: lower latency, no backpressure.\n- **RTT (round-trip time)** — Time from sending a packet to getting an ACK back. QUIC completes its handshake in 1 RTT (vs 2-3 for TLS-over-TCP).\n- **Handshake** — The initial key-exchange dance. Expensive (TLS + QUIC state). Reused on reconnects.\n- **Keepalive** — Small periodic packet sent by the client to prevent idle timeout on the connection. Client-side setting `KeepAlivePeriod` (15s here).\n- **Reconnect** — The event a client logs when it has to tear down its QUIC connection and redo the handshake. **In this PoC, reconnects should stay at 0** through every profile.\n- **Impairment profile** — YAML file in `configs/` describing the simulated network. Each profile has separate `to_server` and `to_client` settings for `drop_probability`, `latency`, `jitter`, and `bandwidth_bps`.\n- **NAT session** — One logical client↔server flow in the proxy, keyed by the client's source `ip:port`. Evicted after 5 minutes idle.\n- **Surface** (pubsub) — Which QUIC-level transport carried the message: `datagram` (unreliable) or `stream` (reliable).\n- **Direction** — `to_server` = uplink (client → server); `to_client` = downlink (server → client)."

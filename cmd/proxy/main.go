@@ -128,9 +128,7 @@ func run(args []string) error {
 	}
 
 	proxyMetrics := metrics.NewProxy()
-	// Publish the active profile as a Prometheus info metric so Grafana can
-	// surface the current profile name and draw an annotation on changes.
-	proxyMetrics.ProfileInfo.WithLabelValues(profileConfig.Name).Set(1)
+	publishProfile(proxyMetrics, profileConfig)
 	p, err := proxy.New(proxy.Options{
 		ListenConn:   listenConn,
 		UpstreamAddr: upstreamAddr,
@@ -184,6 +182,34 @@ func loadProfile(raw string) (impair.Profile, string, error) {
 		normalized.Name = strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 	}
 	return normalized, path, nil
+}
+
+// publishProfile exports the loaded profile to Prometheus: an info metric with
+// its name (Grafana shows it and annotates profile swaps) and one gauge per
+// configured impairment setting and direction, so the dashboard can draw the
+// configured impairment next to what the proxy actually did.
+func publishProfile(m *metrics.ProxyMetrics, profile impair.Profile) {
+	m.ProfileInfo.WithLabelValues(profile.Name).Set(1)
+	for _, dir := range []struct {
+		name string
+		cfg  impair.DirectionConfig
+	}{
+		{"to_server", profile.ToServer},
+		{"to_client", profile.ToClient},
+	} {
+		settings := map[string]float64{
+			"drop_ratio":                 dir.cfg.DropProbability,
+			"duplicate_ratio":            dir.cfg.DuplicateProbability,
+			"reorder_ratio":              dir.cfg.ReorderProbability,
+			"reorder_hold_seconds":       dir.cfg.ReorderHold.Seconds(),
+			"latency_seconds":            dir.cfg.Latency.Seconds(),
+			"jitter_seconds":             dir.cfg.Jitter.Seconds(),
+			"bandwidth_bytes_per_second": float64(dir.cfg.BandwidthBytesPerSec),
+		}
+		for setting, value := range settings {
+			m.ProfileSetting.WithLabelValues(profile.Name, dir.name, setting).Set(value)
+		}
+	}
 }
 
 func resolveProfilePath(raw string) string {
