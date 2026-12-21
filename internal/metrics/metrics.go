@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -28,10 +29,11 @@ type ClientMetrics struct {
 	Registry *prometheus.Registry
 
 	Reconnects        prometheus.Counter
+	Failures          *prometheus.CounterVec
 	HandshakeDuration prometheus.Histogram
-	RTT               prometheus.Gauge
-	Datagrams         *prometheus.CounterVec
-	PublishLatency    prometheus.Histogram
+	RTT               prometheus.Histogram
+	PubSubMessages    *prometheus.CounterVec
+	PublishLatency    *prometheus.HistogramVec
 	UploadDuration    prometheus.Histogram
 	PollDuration      prometheus.Histogram
 }
@@ -85,13 +87,13 @@ func NewServer() *ServerMetrics {
 		PubSubSubscribers: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Namespace: namespace,
 			Name:      "server_pubsub_subscribers",
-			Help:      "Current pubsub subscriber count by topic.",
-		}, []string{"topic"}),
+			Help:      "Current pubsub subscriptions by topic kind (telemetry, commands, other).",
+		}, []string{"kind"}),
 		PubSubDrops: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: namespace,
 			Name:      "server_pubsub_drops_total",
-			Help:      "Dropped pubsub messages by surface, topic, and reason.",
-		}, []string{"surface", "topic", "reason"}),
+			Help:      "Dropped pubsub messages by surface, topic kind, and reason.",
+		}, []string{"surface", "kind", "reason"}),
 		Streams: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: namespace,
 			Name:      "server_streams_total",
@@ -125,6 +127,10 @@ func NewServer() *ServerMetrics {
 	return m
 }
 
+// clientLatencyBuckets spans 5 ms to 30 s in 26 even steps on a log scale,
+// fine enough to draw how a fleet's requests spread out on a bad network.
+var clientLatencyBuckets = prometheus.ExponentialBucketsRange(0.005, 30, 26)
+
 func NewClient() *ClientMetrics {
 	reg := newRegistry()
 	m := &ClientMetrics{
@@ -132,52 +138,65 @@ func NewClient() *ClientMetrics {
 		Reconnects: prometheus.NewCounter(prometheus.CounterOpts{
 			Namespace: namespace,
 			Name:      "client_reconnects_total",
-			Help:      "Number of pubsub reconnect attempts performed by the client.",
+			Help:      "QUIC connections re-established after the previous one closed.",
 		}),
+		Failures: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "client_failures_total",
+			Help:      "Polls, uploads and publishes that returned an error, by role.",
+		}, []string{"role"}),
 		HandshakeDuration: prometheus.NewHistogram(prometheus.HistogramOpts{
 			Namespace: namespace,
 			Name:      "client_handshake_duration_seconds",
 			Help:      "Observed QUIC handshake duration on the client side.",
 			Buckets:   prometheus.DefBuckets,
 		}),
-		RTT: prometheus.NewGauge(prometheus.GaugeOpts{
+		// Sampled once a second per connection, so a fleet sharing this
+		// registry reports the distribution across all of its devices.
+		RTT: prometheus.NewHistogram(prometheus.HistogramOpts{
 			Namespace: namespace,
 			Name:      "client_rtt_seconds",
-			Help:      "Most recently observed smoothed RTT from the active QUIC connection.",
+			Help:      "Smoothed RTT of the active QUIC connection, sampled every second.",
+			Buckets:   prometheus.ExponentialBuckets(0.001, 2, 14), // 1 ms .. ~8 s
 		}),
-		Datagrams: prometheus.NewCounterVec(prometheus.CounterOpts{
+		// surface is datagram (never resent) or stream (resent until delivered).
+		PubSubMessages: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: namespace,
-			Name:      "client_datagrams_total",
-			Help:      "Datagrams sent or received by the client, partitioned by direction and topic.",
-		}, []string{"direction", "topic"}),
-		PublishLatency: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Name:      "client_pubsub_messages_total",
+			Help:      "Pubsub messages sent or received by the client, by surface, direction and topic kind.",
+		}, []string{"surface", "direction", "kind"}),
+		PublishLatency: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Namespace: namespace,
 			Name:      "client_publish_latency_seconds",
-			Help:      "Observed publish-to-receive latency for stamped pubsub payloads.",
-			Buckets:   prometheus.DefBuckets,
-		}),
+			Help:      "Publish-to-receive latency of stamped pubsub payloads, by the surface they arrived on.",
+			Buckets:   clientLatencyBuckets,
+		}, []string{"surface"}),
 		UploadDuration: prometheus.NewHistogram(prometheus.HistogramOpts{
 			Namespace: namespace,
 			Name:      "client_upload_duration_seconds",
 			Help:      "Observed uploader role latency in seconds.",
-			Buckets:   prometheus.DefBuckets,
+			Buckets:   clientLatencyBuckets,
 		}),
 		PollDuration: prometheus.NewHistogram(prometheus.HistogramOpts{
 			Namespace: namespace,
 			Name:      "client_poll_duration_seconds",
 			Help:      "Observed poller role latency in seconds.",
-			Buckets:   prometheus.DefBuckets,
+			Buckets:   clientLatencyBuckets,
 		}),
 	}
 	register(reg,
 		m.Reconnects,
+		m.Failures,
 		m.HandshakeDuration,
 		m.RTT,
-		m.Datagrams,
+		m.PubSubMessages,
 		m.PublishLatency,
 		m.UploadDuration,
 		m.PollDuration,
 	)
+	for _, role := range []string{"poll", "upload", "publish"} {
+		m.Failures.WithLabelValues(role)
+	}
 	return m
 }
 
@@ -265,4 +284,16 @@ func newRegistry() *prometheus.Registry {
 
 func register(reg *prometheus.Registry, collectors ...prometheus.Collector) {
 	reg.MustRegister(collectors...)
+}
+
+// TopicKind maps a pubsub topic to a bounded label value. Topics are per
+// device (clients/<id>/telemetry), so labelling by topic would create a series
+// per device; the last path segment is what dashboards group by anyway.
+func TopicKind(topic string) string {
+	switch kind := topic[strings.LastIndexByte(topic, '/')+1:]; kind {
+	case "telemetry", "commands":
+		return kind
+	default:
+		return "other"
+	}
 }

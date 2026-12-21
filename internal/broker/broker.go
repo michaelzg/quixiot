@@ -66,7 +66,7 @@ func (b *Broker) subscribe(sess *Session, topic string) {
 	}
 	subs[sess] = struct{}{}
 	if b.metrics != nil {
-		b.metrics.PubSubSubscribers.WithLabelValues(topic).Inc()
+		b.metrics.PubSubSubscribers.WithLabelValues(metrics.TopicKind(topic)).Inc()
 	}
 }
 
@@ -79,7 +79,7 @@ func (b *Broker) unsubscribe(sess *Session, topic string) {
 		return
 	}
 	if _, ok := subs[sess]; ok && b.metrics != nil {
-		b.metrics.PubSubSubscribers.WithLabelValues(topic).Dec()
+		b.metrics.PubSubSubscribers.WithLabelValues(metrics.TopicKind(topic)).Dec()
 	}
 	delete(subs, sess)
 	if len(subs) == 0 {
@@ -93,7 +93,7 @@ func (b *Broker) removeSession(sess *Session) {
 
 	for topic, subs := range b.topics {
 		if _, ok := subs[sess]; ok && b.metrics != nil {
-			b.metrics.PubSubSubscribers.WithLabelValues(topic).Dec()
+			b.metrics.PubSubSubscribers.WithLabelValues(metrics.TopicKind(topic)).Dec()
 		}
 		delete(subs, sess)
 		if len(subs) == 0 {

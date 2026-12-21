@@ -46,10 +46,10 @@ func (p Publisher) Run(ctx context.Context) error {
 	defer commandTicker.Stop()
 
 	if err := p.publishTelemetry(); err != nil {
-		p.logger().Error("publish telemetry failed", "error", err)
+		p.failed(ctx, "publish telemetry failed", err)
 	}
 	if err := p.publishCommand(ctx); err != nil {
-		p.logger().Error("publish command failed", "error", err)
+		p.failed(ctx, "publish command failed", err)
 	}
 
 	for {
@@ -58,13 +58,20 @@ func (p Publisher) Run(ctx context.Context) error {
 			return nil
 		case <-telemetryTicker.C:
 			if err := p.publishTelemetry(); err != nil {
-				p.logger().Error("publish telemetry failed", "error", err)
+				p.failed(ctx, "publish telemetry failed", err)
 			}
 		case <-commandTicker.C:
 			if err := p.publishCommand(ctx); err != nil {
-				p.logger().Error("publish command failed", "error", err)
+				p.failed(ctx, "publish command failed", err)
 			}
 		}
+	}
+}
+
+func (p Publisher) failed(ctx context.Context, msg string, err error) {
+	p.logger().Error(msg, "error", err)
+	if p.Metrics != nil && ctx.Err() == nil {
+		p.Metrics.Failures.WithLabelValues("publish").Inc()
 	}
 }
 

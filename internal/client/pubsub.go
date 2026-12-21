@@ -91,11 +91,15 @@ func (p *PubSubSession) Unsubscribe(ctx context.Context, topic string) error {
 }
 
 func (p *PubSubSession) PublishStream(ctx context.Context, topic string, payload []byte) error {
-	return p.writeControl(ctx, wire.Frame{
+	if err := p.writeControl(ctx, wire.Frame{
 		Kind:    wire.KindPub,
 		Topic:   topic,
 		Payload: append([]byte(nil), payload...),
-	})
+	}); err != nil {
+		return err
+	}
+	p.count(SurfaceStream, "out", topic)
+	return nil
 }
 
 func (p *PubSubSession) PublishDatagram(topic string, payload []byte) error {
@@ -114,10 +118,14 @@ func (p *PubSubSession) PublishDatagram(topic string, payload []byte) error {
 	if err := p.session.SendDatagram(data); err != nil {
 		return fmt.Errorf("client: send datagram: %w", err)
 	}
-	if p.metrics != nil {
-		p.metrics.Datagrams.WithLabelValues("out", topic).Inc()
-	}
+	p.count(SurfaceDatagram, "out", topic)
 	return nil
+}
+
+func (p *PubSubSession) count(surface Surface, direction, topic string) {
+	if p.metrics != nil {
+		p.metrics.PubSubMessages.WithLabelValues(string(surface), direction, metrics.TopicKind(topic)).Inc()
+	}
 }
 
 func (p *PubSubSession) Messages() <-chan PubSubMessage {
@@ -213,9 +221,7 @@ func (p *PubSubSession) deliver(frame wire.Frame, surface Surface) {
 		Payload: append([]byte(nil), frame.Payload...),
 		Surface: surface,
 	}
-	if p.metrics != nil && surface == SurfaceDatagram {
-		p.metrics.Datagrams.WithLabelValues("in", frame.Topic).Inc()
-	}
+	p.count(surface, "in", frame.Topic)
 	select {
 	case p.incoming <- msg:
 	case <-p.session.Context().Done():

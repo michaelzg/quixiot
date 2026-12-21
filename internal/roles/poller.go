@@ -49,6 +49,9 @@ func (p Poller) Run(ctx context.Context) error {
 		case <-ticker.C:
 			if err := p.PollOnce(ctx); err != nil {
 				log.Error("poll failed", "error", err)
+				if p.Metrics != nil && ctx.Err() == nil {
+					p.Metrics.Failures.WithLabelValues("poll").Inc()
+				}
 			}
 		}
 	}

@@ -1,6 +1,6 @@
 {
   "uid": "quixiot-ws",
-  "title": "QuixIoT \u2014 WebSocket fleet (wss:// + mutual TLS)",
+  "title": "QuixIoT \u2014 WebSocket fleet (1,000 devices, wss:// + mutual TLS)",
   "description": "1000 simulated devices, each with its own TCP + TLS 1.3 connection and client certificate, talking to one wss:// hub.",
   "tags": [
     "quixiot",
@@ -49,13 +49,35 @@
   },
   "links": [
     {
-      "title": "QUIC overview",
+      "title": "QUIC fleet",
       "type": "link",
       "url": "/d/quixiot-overview",
       "icon": "dashboard"
+    },
+    {
+      "title": "Live page",
+      "type": "link",
+      "url": "http://127.0.0.1:8090/",
+      "targetBlank": true,
+      "icon": "external link"
     }
   ],
   "panels": [
+    {
+      "id": 100,
+      "type": "text",
+      "title": "",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 4
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "## 1,000 devices, one WebSocket each, on a clean link\n\nEach simulated device (`make ws-up`) holds a WebSocket to a hub over TLS 1.3 and proves who it is with its own client certificate. Devices are grouped into sites of 50. The hub acknowledges telemetry, copies each site event to the rest of the site, broadcasts to every device and sends commands. There is no impairment proxy: these are the costs of the protocol and the hub alone."
+      }
+    },
     {
       "id": 101,
       "type": "row",
@@ -63,7 +85,7 @@
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 0,
+        "y": 4,
         "w": 24,
         "h": 1
       }
@@ -75,7 +97,7 @@
       "description": "Devices holding a WebSocket session right now, as the fleet sees it (`quixiot_ws_fleet_devices_connected`), out of the configured fleet size. Each one is its own TCP connection with its own TLS 1.3 session and client certificate.",
       "gridPos": {
         "x": 0,
-        "y": 1,
+        "y": 5,
         "w": 5,
         "h": 4
       },
@@ -133,7 +155,7 @@
       "description": "Open sessions on the hub (`quixiot_ws_server_connections_active`): one per authenticated device. Should track the fleet's count; a gap means devices mid-reconnect.",
       "gridPos": {
         "x": 5,
-        "y": 1,
+        "y": 5,
         "w": 4,
         "h": 4
       },
@@ -186,7 +208,7 @@
       "description": "All application messages through the hub per second, both directions (`quixiot_ws_server_messages_total`). Pings and TLS/WebSocket framing are not included.",
       "gridPos": {
         "x": 9,
-        "y": 1,
+        "y": 5,
         "w": 4,
         "h": 4
       },
@@ -240,7 +262,7 @@
       "description": "99th percentile of the device-measured time from sending a telemetry reading to receiving the hub's ack \u2014 a full application round trip over each device's own connection.",
       "gridPos": {
         "x": 13,
-        "y": 1,
+        "y": 5,
         "w": 4,
         "h": 4
       },
@@ -301,7 +323,7 @@
       "description": "TLS handshakes the hub refused before any HTTP was spoken: no client certificate, a certificate from another CA, or a CN that is not a device identity (`clientNNNNN`). Zero in a healthy run.",
       "gridPos": {
         "x": 17,
-        "y": 1,
+        "y": 5,
         "w": 3,
         "h": 4
       },
@@ -358,7 +380,7 @@
       "description": "Outbound messages the hub dropped because a device's send queue was full. The hub never blocks on a slow device; it drops and counts instead.",
       "gridPos": {
         "x": 20,
-        "y": 1,
+        "y": 5,
         "w": 4,
         "h": 4
       },
@@ -415,7 +437,7 @@
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 5,
+        "y": 9,
         "w": 24,
         "h": 1
       }
@@ -426,13 +448,13 @@
       "title": "",
       "gridPos": {
         "x": 0,
-        "y": 6,
+        "y": 10,
         "w": 24,
         "h": 2
       },
       "options": {
         "mode": "markdown",
-        "content": "Each device holds **its own TCP + TLS 1.3 connection** to the hub, with its own client certificate, and sends telemetry, command results and site events down it. The QUIC fleet does the opposite: one connection per device carries every workload. Link colours turn yellow \u2192 red as p99 latency rises."
+        "content": "Each device holds **its own TCP + TLS 1.3 connection** to the hub, with its own client certificate, and sends telemetry, command results and site events down it. Link colours turn yellow \u2192 red as p99 latency rises."
       }
     },
     {
@@ -442,7 +464,7 @@
       "description": "Data-driven system diagram. Every number is a live Prometheus query; nothing is hard-coded except the layout.\n\n- **Links**: message rates each way, coloured by the p99 latency in that direction.\n- **Connect, p50 of each step**: median TCP connect, full TLS handshake and WebSocket upgrade over every connect since the fleet started.\n- **Dashed lines**: Prometheus scrapes; they turn red if a target is down.\n\nThe live page at http://127.0.0.1:8090/ draws the same fleet with D3.",
       "gridPos": {
         "x": 0,
-        "y": 8,
+        "y": 12,
         "w": 24,
         "h": 15
       },
@@ -3283,7 +3305,7 @@
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 23,
+        "y": 27,
         "w": 24,
         "h": 1
       }
@@ -3295,7 +3317,7 @@
       "description": "Fleet-side `devices_connected` against hub-side `connections_active`. Ramp-up shows as the climb; churn and reboots as the small dips.",
       "gridPos": {
         "x": 0,
-        "y": 24,
+        "y": 28,
         "w": 8,
         "h": 8
       },
@@ -3356,7 +3378,7 @@
       "description": "Client-measured connect phases via `httptrace`: TCP connect, the TLS 1.3 handshake (full vs. resumed with a session ticket on reconnect), and the HTTP/1.1 `101 Switching Protocols` upgrade.",
       "gridPos": {
         "x": 8,
-        "y": 24,
+        "y": 28,
         "w": 8,
         "h": 8
       },
@@ -3417,7 +3439,7 @@
       "description": "Why sessions end. Fleet side: `churn` (abrupt TCP drop injected by `--churn-every`), `reboot` (server command), `server_closed`, `connection_lost`. Hub side: `peer_closed` (close frame), `connection_lost` (socket died), `replaced` (same identity reconnected), `ping_timeout`.",
       "gridPos": {
         "x": 16,
-        "y": 24,
+        "y": 28,
         "w": 8,
         "h": 8
       },
@@ -3478,7 +3500,7 @@
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 32,
+        "y": 36,
         "w": 24,
         "h": 1
       }
@@ -3490,7 +3512,7 @@
       "description": "Every message type through the hub, stacked. `in`: telemetry, command results, site events from devices. `out`: acks, commands, site-event relays (one in, many out), broadcasts, welcomes.",
       "gridPos": {
         "x": 0,
-        "y": 33,
+        "y": 37,
         "w": 12,
         "h": 8
       },
@@ -3546,7 +3568,7 @@
       "description": "Seen from the devices: telemetry ack round trip; site-event publish \u2192 peer receive (device \u2192 hub \u2192 other devices at the site); broadcast hub send \u2192 device receive.",
       "gridPos": {
         "x": 12,
-        "y": 33,
+        "y": 37,
         "w": 12,
         "h": 8
       },
@@ -3617,7 +3639,7 @@
       "description": "Seen from the hub: command \u2192 result round trip for server-initiated commands, WebSocket ping \u2192 pong heartbeat, and how long one broadcast takes to enqueue to every session.",
       "gridPos": {
         "x": 0,
-        "y": 41,
+        "y": 45,
         "w": 8,
         "h": 8
       },
@@ -3688,7 +3710,7 @@
       "description": "Server-initiated commands by outcome. `abandoned` means the device's session ended before it answered (e.g. churn); `timeout` means no answer within `--command-timeout`.",
       "gridPos": {
         "x": 8,
-        "y": 41,
+        "y": 45,
         "w": 8,
         "h": 8
       },
@@ -3749,7 +3771,7 @@
       "description": "Application payload bytes per second through the hub (JSON only; WebSocket and TLS framing excluded).",
       "gridPos": {
         "x": 16,
-        "y": 41,
+        "y": 45,
         "w": 8,
         "h": 8
       },

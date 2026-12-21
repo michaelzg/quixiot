@@ -40,7 +40,7 @@ func (u Uploader) Run(ctx context.Context) error {
 
 	var seq int64
 	if err := u.UploadOnce(ctx, seq); err != nil {
-		u.logger().Error("upload failed", "error", err)
+		u.failed(ctx, err)
 	}
 
 	ticker := time.NewTicker(u.Interval)
@@ -53,9 +53,16 @@ func (u Uploader) Run(ctx context.Context) error {
 		case <-ticker.C:
 			seq++
 			if err := u.UploadOnce(ctx, seq); err != nil {
-				u.logger().Error("upload failed", "error", err)
+				u.failed(ctx, err)
 			}
 		}
+	}
+}
+
+func (u Uploader) failed(ctx context.Context, err error) {
+	u.logger().Error("upload failed", "error", err)
+	if u.Metrics != nil && ctx.Err() == nil {
+		u.Metrics.Failures.WithLabelValues("upload").Inc()
 	}
 }
 

@@ -49,6 +49,7 @@ type Client struct {
 	sharedMu sync.Mutex
 	shared   *sharedConn
 	closed   bool
+	dialed   bool // a shared connection has been established before
 }
 
 type State struct {
@@ -302,7 +303,7 @@ func (c *Client) dialQUIC(ctx context.Context, addr string, tlsCfg *tls.Config, 
 			defer ticker.Stop()
 			for {
 				stats := conn.ConnectionStats()
-				c.metrics.RTT.Set(stats.SmoothedRTT.Seconds())
+				c.metrics.RTT.Observe(stats.SmoothedRTT.Seconds())
 				select {
 				case <-conn.Context().Done():
 					return
