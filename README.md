@@ -159,6 +159,7 @@ make grafana-status  # ps for the two containers
   - tradeoffs: blocked UDP and the need for a fallback, datagrams that are never resent, CPU cost, keepalives, and lost visibility for network tools
   
   QuixIoT only runs QUIC, so every TCP number is modeled rather than measured. The model gives both protocols the same packet losses and resend delay, and the page says so.
+- a second diagram for the [WebSocket fleet](#websocket-fleet-1000-mutual-tls-connections), when it is running. It draws every device as a square, one row per site. Outlined squares are the devices each site is missing, and squares blink red at the rate the fleet reports reconnects. Next to the hub are each message type's rate and median latency, and a waterfall of what one TCP + TLS 1.3 + WebSocket connect costs. A paragraph ties it to the TCP section below: on a clean local link nothing waits, but behind the QUIC fleet's proxy every connect would cost three round trips and a lost packet would hold up its whole connection
 - a configured-vs-observed chart for every impairment setting (loss, delay, duplicates, reorders, bandwidth)
 
 nginx forwards `/api/v1/` to Prometheus, so the page needs no CORS setup. To open the file without the container, serve `deploy/flow/` with any static server and add `?prom=http://127.0.0.1:9090`; Prometheus allows cross-origin reads by default.
@@ -251,7 +252,7 @@ Each session's hub writer drains a bounded queue. When a device can't keep up, i
 
 Under churn, the sender's and receiver's counts can differ by a few messages. A successful write only means the kernel accepted the bytes, and a device that drops its socket loses whatever was still in flight. That gap is why the protocol has acks.
 
-Metrics carry no per-device labels: 1000 devices are two Prometheus targets (`quixiot-ws-server`, `quixiot-ws-fleet`), not 1000. With `make grafana` running, open the **QuixIoT — WebSocket fleet** dashboard at <http://127.0.0.1:3000/d/quixiot-ws>.
+Metrics carry no per-device labels: 1000 devices are two Prometheus targets (`quixiot-ws-server`, `quixiot-ws-fleet`), not 1000. With `make grafana` running, open the **QuixIoT — WebSocket fleet** dashboard at <http://127.0.0.1:3000/d/quixiot-ws>. Its first row is a live Canvas diagram: devices → hub → message types, with rates, latencies, reconnects and the median cost of each connect step. The [live page](#live-system-diagram-shareable-page) draws the same fleet in D3.
 
 Knobs (Make variable → flag): `WS_COUNT` (`--count`), `WS_RAMP` (`--ramp`), `WS_DURATION`, `WS_CHURN` (`--churn-every`), `WS_SITE_SIZE`, `WS_SITE_EVENT_EVERY`, `WS_TELEMETRY_INTERVAL`, `WS_COMMAND_RATE`, `WS_BROADCAST_INTERVAL`. See `bin/wsserver -h` for more, such as `--command-mix`, `--ping-interval`, and `--send-queue`. To go past one process, split the ID space with `wsfleet --first-device 1001 --count 1000`. Each device needs one file descriptor on each side; Go raises the soft limit to the hard limit at start-up, and `wsfleet` warns if it is still too low.
 

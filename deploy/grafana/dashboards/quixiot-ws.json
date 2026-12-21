@@ -409,13 +409,2881 @@
       }
     },
     {
+      "id": 150,
+      "type": "row",
+      "title": "How traffic flows",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 5,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 151,
+      "type": "text",
+      "title": "",
+      "gridPos": {
+        "x": 0,
+        "y": 6,
+        "w": 24,
+        "h": 2
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "Each device holds **its own TCP + TLS 1.3 connection** to the hub, with its own client certificate, and sends telemetry, command results and site events down it. The QUIC fleet does the opposite: one connection per device carries every workload. Link colours turn yellow \u2192 red as p99 latency rises."
+      }
+    },
+    {
+      "id": 152,
+      "type": "canvas",
+      "title": "How traffic flows: 1000 devices \u2192 one wss:// hub (live)",
+      "description": "Data-driven system diagram. Every number is a live Prometheus query; nothing is hard-coded except the layout.\n\n- **Links**: message rates each way, coloured by the p99 latency in that direction.\n- **Connect, p50 of each step**: median TCP connect, full TLS handshake and WebSocket upgrade over every connect since the fleet started.\n- **Dashed lines**: Prometheus scrapes; they turn red if a target is down.\n\nThe live page at http://127.0.0.1:8090/ draws the same fleet with D3.",
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 24,
+        "h": 15
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "refId": "dev",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(quixiot_ws_fleet_devices_connected)",
+          "legendFormat": "ws_devices_connected",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "cfg",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(quixiot_ws_fleet_devices)",
+          "legendFormat": "ws_devices",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "rec",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(increase(quixiot_ws_fleet_reconnects_total[$__range])) or vector(0)",
+          "legendFormat": "ws_reconnects",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "con",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(quixiot_ws_server_connections_active)",
+          "legendFormat": "ws_conns",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "sit",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "count(quixiot_ws_server_site_members > 0)",
+          "legendFormat": "ws_sites",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "rej",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(increase(quixiot_ws_server_tls_handshake_failures_total[$__range])) or vector(0)",
+          "legendFormat": "ws_rejected",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "drp",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(increase(quixiot_ws_server_send_drops_total[$__range])) or vector(0)",
+          "legendFormat": "ws_send_drops",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "up",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(rate(quixiot_ws_fleet_messages_total{direction=\"out\"}[1m]))",
+          "legendFormat": "ws_up_msgs_pps",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "dn",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(rate(quixiot_ws_fleet_messages_total{direction=\"in\"}[1m]))",
+          "legendFormat": "ws_down_msgs_pps",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "tel",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(rate(quixiot_ws_fleet_messages_total{direction=\"out\", type=\"telemetry\"}[1m]))",
+          "legendFormat": "tel_pps",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "tl5",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(quixiot_ws_fleet_telemetry_rtt_seconds_bucket[1m])))",
+          "legendFormat": "tel_ack_p50_seconds",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "tl9",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(quixiot_ws_fleet_telemetry_rtt_seconds_bucket[1m])))",
+          "legendFormat": "tel_ack_p99_seconds",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "cmd",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(rate(quixiot_ws_fleet_messages_total{direction=\"in\", type=\"command\"}[1m]))",
+          "legendFormat": "cmd_pps",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "cm5",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(quixiot_ws_server_command_rtt_seconds_bucket[1m])))",
+          "legendFormat": "cmd_rtt_p50_seconds",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "sep",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(rate(quixiot_ws_fleet_messages_total{direction=\"out\", type=\"site_event\"}[1m]))",
+          "legendFormat": "site_pub_pps",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "sed",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(rate(quixiot_ws_fleet_messages_total{direction=\"in\", type=\"site_event\"}[1m]))",
+          "legendFormat": "site_dlv_pps",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "se5",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(quixiot_ws_fleet_site_event_latency_seconds_bucket[1m])))",
+          "legendFormat": "site_p50_seconds",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "bc",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(rate(quixiot_ws_fleet_messages_total{direction=\"in\", type=\"broadcast\"}[1m]))",
+          "legendFormat": "bcast_pps",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "bc5",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(quixiot_ws_fleet_broadcast_latency_seconds_bucket[1m])))",
+          "legendFormat": "bcast_p50_seconds",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "bc9",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(quixiot_ws_fleet_broadcast_latency_seconds_bucket[1m])))",
+          "legendFormat": "bcast_p99_seconds",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "phs",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.5, sum by (phase, le) (quixiot_ws_fleet_connect_phase_seconds_bucket))",
+          "legendFormat": "phase_{{phase}}_seconds",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "ups",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "min by (component) (up{component=~\"ws-server|ws-fleet\"})",
+          "legendFormat": "up_{{component}}",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*_seconds$"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*_p99_seconds$"
+            },
+            "properties": [
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "yellow",
+                      "value": 0.01
+                    },
+                    {
+                      "color": "red",
+                      "value": 0.05
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "thresholds"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*_pps$"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "suffix: msg/s"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "(ws_devices.*|ws_conns|ws_sites|ws_reconnects|ws_rejected|ws_send_drops)"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "(ws_rejected|ws_send_drops)"
+            },
+            "properties": [
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "red",
+                      "value": 1
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "thresholds"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "up_.*"
+            },
+            "properties": [
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "red",
+                      "value": null
+                    },
+                    {
+                      "color": "#5f6670",
+                      "value": 1
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "thresholds"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "inlineEditing": false,
+        "showAdvancedTypes": true,
+        "panZoom": false,
+        "infinitePan": false,
+        "root": {
+          "type": "frame",
+          "name": "root",
+          "elements": [
+            {
+              "type": "text",
+              "name": "lane DEVICES",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": "DEVICES"
+                },
+                "color": {
+                  "fixed": "#8e8e8e"
+                },
+                "size": 11,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 1,
+                "right": 78,
+                "top": 1,
+                "bottom": 93
+              }
+            },
+            {
+              "type": "text",
+              "name": "lane WSS:// HUB",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": "WSS:// HUB"
+                },
+                "color": {
+                  "fixed": "#8e8e8e"
+                },
+                "size": 11,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 40,
+                "right": 40,
+                "top": 1,
+                "bottom": 93
+              }
+            },
+            {
+              "type": "text",
+              "name": "lane MESSAGES",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": "MESSAGES"
+                },
+                "color": {
+                  "fixed": "#8e8e8e"
+                },
+                "size": 11,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 74,
+                "right": 0.5,
+                "top": 1,
+                "bottom": 93
+              }
+            },
+            {
+              "type": "rectangle",
+              "name": "Fleet",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "text"
+                },
+                "size": 14,
+                "align": "center",
+                "valign": "top"
+              },
+              "background": {
+                "color": {
+                  "fixed": "#ffffff08"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "blue"
+                },
+                "width": 2,
+                "radius": 10
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 1,
+                "right": 78,
+                "top": 12,
+                "bottom": 18
+              },
+              "connections": [
+                {
+                  "source": {
+                    "x": 1.0,
+                    "y": 0.3714
+                  },
+                  "target": {
+                    "x": -1.0,
+                    "y": 0.3714
+                  },
+                  "targetName": "Hub",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#8e8e8e",
+                    "field": "tel_ack_p99_seconds"
+                  },
+                  "size": {
+                    "fixed": 3,
+                    "min": 2,
+                    "max": 12
+                  },
+                  "direction": "forward",
+                  "lineStyle": {
+                    "style": "solid",
+                    "animate": true
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "name": "fleet title",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": "Device fleet"
+                },
+                "color": {
+                  "fixed": "text"
+                },
+                "size": 15,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 1,
+                "right": 78,
+                "top": 13,
+                "bottom": 80
+              }
+            },
+            {
+              "type": "metric-value",
+              "name": "fleet n",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "ws_devices_connected",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "blue"
+                },
+                "size": 30,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 1,
+                "right": 78,
+                "top": 21,
+                "bottom": 66
+              }
+            },
+            {
+              "type": "text",
+              "name": "fleet n lbl",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": "devices connected"
+                },
+                "color": {
+                  "fixed": "#8e8e8e"
+                },
+                "size": 11,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 1,
+                "right": 78,
+                "top": 34,
+                "bottom": 61
+              }
+            },
+            {
+              "type": "metric-value",
+              "name": "fleet cfg",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "ws_devices",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "text"
+                },
+                "size": 14,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 1,
+                "right": 78,
+                "top": 41,
+                "bottom": 53
+              }
+            },
+            {
+              "type": "text",
+              "name": "fleet cfg lbl",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": "configured, one client cert each"
+                },
+                "color": {
+                  "fixed": "#8e8e8e"
+                },
+                "size": 11,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 1,
+                "right": 78,
+                "top": 47,
+                "bottom": 49
+              }
+            },
+            {
+              "type": "metric-value",
+              "name": "fleet rec",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "ws_reconnects",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "text"
+                },
+                "size": 14,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 1,
+                "right": 78,
+                "top": 54,
+                "bottom": 40
+              }
+            },
+            {
+              "type": "text",
+              "name": "fleet rec lbl",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": "reconnects in range"
+                },
+                "color": {
+                  "fixed": "#8e8e8e"
+                },
+                "size": 11,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 1,
+                "right": 78,
+                "top": 60,
+                "bottom": 36
+              }
+            },
+            {
+              "type": "metric-value",
+              "name": "fleet conn",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "phase_total_seconds",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "text"
+                },
+                "size": 14,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 1,
+                "right": 78,
+                "top": 67,
+                "bottom": 27
+              }
+            },
+            {
+              "type": "text",
+              "name": "fleet conn lbl",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": "to open a connection (p50)"
+                },
+                "color": {
+                  "fixed": "#8e8e8e"
+                },
+                "size": 11,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 1,
+                "right": 78,
+                "top": 73,
+                "bottom": 23
+              }
+            },
+            {
+              "type": "rectangle",
+              "name": "Hub",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "text"
+                },
+                "size": 14,
+                "align": "center",
+                "valign": "top"
+              },
+              "background": {
+                "color": {
+                  "fixed": "#ffffff08"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "green"
+                },
+                "width": 2,
+                "radius": 10
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 40,
+                "right": 40,
+                "top": 12,
+                "bottom": 18
+              },
+              "connections": [
+                {
+                  "source": {
+                    "x": -1.0,
+                    "y": -0.3714
+                  },
+                  "target": {
+                    "x": 1.0,
+                    "y": -0.3714
+                  },
+                  "targetName": "Fleet",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#8e8e8e",
+                    "field": "bcast_p99_seconds"
+                  },
+                  "size": {
+                    "fixed": 3,
+                    "min": 2,
+                    "max": 12
+                  },
+                  "direction": "forward",
+                  "lineStyle": {
+                    "style": "solid",
+                    "animate": true
+                  }
+                },
+                {
+                  "source": {
+                    "x": 1.0,
+                    "y": 0.0
+                  },
+                  "target": {
+                    "x": -1.0,
+                    "y": 0.0
+                  },
+                  "targetName": "Telemetry",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "orange"
+                  },
+                  "size": {
+                    "fixed": 2,
+                    "min": 2,
+                    "max": 12
+                  },
+                  "direction": "forward",
+                  "lineStyle": {
+                    "style": "solid",
+                    "animate": false
+                  }
+                },
+                {
+                  "source": {
+                    "x": 1.0,
+                    "y": 0.0
+                  },
+                  "target": {
+                    "x": -1.0,
+                    "y": 0.0
+                  },
+                  "targetName": "Commands",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "orange"
+                  },
+                  "size": {
+                    "fixed": 2,
+                    "min": 2,
+                    "max": 12
+                  },
+                  "direction": "forward",
+                  "lineStyle": {
+                    "style": "solid",
+                    "animate": false
+                  }
+                },
+                {
+                  "source": {
+                    "x": 1.0,
+                    "y": 0.0
+                  },
+                  "target": {
+                    "x": -1.0,
+                    "y": 0.0
+                  },
+                  "targetName": "Site events",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "orange"
+                  },
+                  "size": {
+                    "fixed": 2,
+                    "min": 2,
+                    "max": 12
+                  },
+                  "direction": "forward",
+                  "lineStyle": {
+                    "style": "solid",
+                    "animate": false
+                  }
+                },
+                {
+                  "source": {
+                    "x": 1.0,
+                    "y": 0.0
+                  },
+                  "target": {
+                    "x": -1.0,
+                    "y": 0.0
+                  },
+                  "targetName": "Broadcasts",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "orange"
+                  },
+                  "size": {
+                    "fixed": 2,
+                    "min": 2,
+                    "max": 12
+                  },
+                  "direction": "forward",
+                  "lineStyle": {
+                    "style": "solid",
+                    "animate": false
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "name": "hub title",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": "WebSocket hub"
+                },
+                "color": {
+                  "fixed": "text"
+                },
+                "size": 15,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 40,
+                "right": 40,
+                "top": 13,
+                "bottom": 80
+              }
+            },
+            {
+              "type": "metric-value",
+              "name": "hub conns",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "ws_conns",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "green"
+                },
+                "size": 30,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 40,
+                "right": 40,
+                "top": 21,
+                "bottom": 66
+              }
+            },
+            {
+              "type": "text",
+              "name": "hub conns lbl",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": "TCP connections open"
+                },
+                "color": {
+                  "fixed": "#8e8e8e"
+                },
+                "size": 11,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 40,
+                "right": 40,
+                "top": 34,
+                "bottom": 61
+              }
+            },
+            {
+              "type": "metric-value",
+              "name": "hub sites",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "ws_sites",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "text"
+                },
+                "size": 14,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 40,
+                "right": 40,
+                "top": 41,
+                "bottom": 53
+              }
+            },
+            {
+              "type": "text",
+              "name": "hub sites lbl",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": "sites sharing events"
+                },
+                "color": {
+                  "fixed": "#8e8e8e"
+                },
+                "size": 11,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 40,
+                "right": 40,
+                "top": 47,
+                "bottom": 49
+              }
+            },
+            {
+              "type": "metric-value",
+              "name": "hub rej",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "ws_rejected",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "text",
+                  "field": "ws_rejected"
+                },
+                "size": 14,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 40,
+                "right": 50,
+                "top": 54,
+                "bottom": 40
+              }
+            },
+            {
+              "type": "text",
+              "name": "hub rej lbl",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": "TLS rejected"
+                },
+                "color": {
+                  "fixed": "#8e8e8e"
+                },
+                "size": 10,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 40,
+                "right": 50,
+                "top": 60,
+                "bottom": 36
+              }
+            },
+            {
+              "type": "metric-value",
+              "name": "hub drp",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "ws_send_drops",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "text",
+                  "field": "ws_send_drops"
+                },
+                "size": 14,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 50,
+                "right": 40,
+                "top": 54,
+                "bottom": 40
+              }
+            },
+            {
+              "type": "text",
+              "name": "hub drp lbl",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": "send drops"
+                },
+                "color": {
+                  "fixed": "#8e8e8e"
+                },
+                "size": 10,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 50,
+                "right": 40,
+                "top": 60,
+                "bottom": 36
+              }
+            },
+            {
+              "type": "text",
+              "name": "hub note",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": "TLS 1.3, client certificate required"
+                },
+                "color": {
+                  "fixed": "#8e8e8e"
+                },
+                "size": 11,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 40,
+                "right": 40,
+                "top": 67,
+                "bottom": 23
+              }
+            },
+            {
+              "type": "metric-value",
+              "name": "up pps",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "ws_up_msgs_pps",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "text"
+                },
+                "size": 13,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 22.5,
+                "right": 60.5,
+                "top": 23,
+                "bottom": 71
+              }
+            },
+            {
+              "type": "text",
+              "name": "up lbl",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": "messages to the hub"
+                },
+                "color": {
+                  "fixed": "#8e8e8e"
+                },
+                "size": 10,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 22.5,
+                "right": 60.5,
+                "top": 28,
+                "bottom": 68
+              }
+            },
+            {
+              "type": "metric-value",
+              "name": "dn pps",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "ws_down_msgs_pps",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "text"
+                },
+                "size": 13,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 22.5,
+                "right": 60.5,
+                "top": 62,
+                "bottom": 32
+              }
+            },
+            {
+              "type": "text",
+              "name": "dn lbl",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": "messages to the devices"
+                },
+                "color": {
+                  "fixed": "#8e8e8e"
+                },
+                "size": 10,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 22.5,
+                "right": 60.5,
+                "top": 67,
+                "bottom": 29
+              }
+            },
+            {
+              "type": "text",
+              "name": "phase hdr",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": "connect, p50 of each step"
+                },
+                "color": {
+                  "fixed": "#8e8e8e"
+                },
+                "size": 10,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 22.5,
+                "right": 60.5,
+                "top": 72,
+                "bottom": 24
+              }
+            },
+            {
+              "type": "metric-value",
+              "name": "phase tcp",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "phase_tcp_seconds",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "text"
+                },
+                "size": 11,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 22.5,
+                "right": 71.83,
+                "top": 76,
+                "bottom": 20
+              }
+            },
+            {
+              "type": "text",
+              "name": "phase tcp lbl",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": "TCP"
+                },
+                "color": {
+                  "fixed": "#8e8e8e"
+                },
+                "size": 9,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 22.5,
+                "right": 71.83,
+                "top": 79.5,
+                "bottom": 17
+              }
+            },
+            {
+              "type": "metric-value",
+              "name": "phase tls_full",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "phase_tls_full_seconds",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "text"
+                },
+                "size": 11,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 28.17,
+                "right": 66.16,
+                "top": 76,
+                "bottom": 20
+              }
+            },
+            {
+              "type": "text",
+              "name": "phase tls_full lbl",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": "TLS"
+                },
+                "color": {
+                  "fixed": "#8e8e8e"
+                },
+                "size": 9,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 28.17,
+                "right": 66.16,
+                "top": 79.5,
+                "bottom": 17
+              }
+            },
+            {
+              "type": "metric-value",
+              "name": "phase upgrade",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "phase_upgrade_seconds",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "text"
+                },
+                "size": 11,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 33.84,
+                "right": 60.489999999999995,
+                "top": 76,
+                "bottom": 20
+              }
+            },
+            {
+              "type": "text",
+              "name": "phase upgrade lbl",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": "upgrade"
+                },
+                "color": {
+                  "fixed": "#8e8e8e"
+                },
+                "size": 9,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 33.84,
+                "right": 60.489999999999995,
+                "top": 79.5,
+                "bottom": 17
+              }
+            },
+            {
+              "type": "rectangle",
+              "name": "Telemetry",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "text"
+                },
+                "size": 14,
+                "align": "center",
+                "valign": "top"
+              },
+              "background": {
+                "color": {
+                  "fixed": "#ffffff08"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "orange"
+                },
+                "width": 2,
+                "radius": 10
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 74,
+                "right": 0.5,
+                "top": 9,
+                "bottom": 73
+              },
+              "connections": []
+            },
+            {
+              "type": "text",
+              "name": "Telemetry title",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": "Telemetry"
+                },
+                "color": {
+                  "fixed": "text"
+                },
+                "size": 12,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 74,
+                "right": 0.5,
+                "top": 10,
+                "bottom": 85
+              }
+            },
+            {
+              "type": "metric-value",
+              "name": "Telemetry rate",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "tel_pps",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "orange"
+                },
+                "size": 16,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 74,
+                "right": 13,
+                "top": 15,
+                "bottom": 78
+              }
+            },
+            {
+              "type": "metric-value",
+              "name": "Telemetry lat",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "tel_ack_p50_seconds",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "text"
+                },
+                "size": 14,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 87,
+                "right": 0.5,
+                "top": 15,
+                "bottom": 78
+              }
+            },
+            {
+              "type": "text",
+              "name": "Telemetry note",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": "device \u2192 hub, acked (p50)"
+                },
+                "color": {
+                  "fixed": "#8e8e8e"
+                },
+                "size": 10,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 74,
+                "right": 0.5,
+                "top": 21.5,
+                "bottom": 73.5
+              }
+            },
+            {
+              "type": "rectangle",
+              "name": "Commands",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "text"
+                },
+                "size": 14,
+                "align": "center",
+                "valign": "top"
+              },
+              "background": {
+                "color": {
+                  "fixed": "#ffffff08"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "orange"
+                },
+                "width": 2,
+                "radius": 10
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 74,
+                "right": 0.5,
+                "top": 30,
+                "bottom": 52
+              },
+              "connections": []
+            },
+            {
+              "type": "text",
+              "name": "Commands title",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": "Commands"
+                },
+                "color": {
+                  "fixed": "text"
+                },
+                "size": 12,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 74,
+                "right": 0.5,
+                "top": 31,
+                "bottom": 64
+              }
+            },
+            {
+              "type": "metric-value",
+              "name": "Commands rate",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "cmd_pps",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "orange"
+                },
+                "size": 16,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 74,
+                "right": 13,
+                "top": 36,
+                "bottom": 57
+              }
+            },
+            {
+              "type": "metric-value",
+              "name": "Commands lat",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "cmd_rtt_p50_seconds",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "text"
+                },
+                "size": 14,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 87,
+                "right": 0.5,
+                "top": 36,
+                "bottom": 57
+              }
+            },
+            {
+              "type": "text",
+              "name": "Commands note",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": "hub \u2192 device, answered (p50)"
+                },
+                "color": {
+                  "fixed": "#8e8e8e"
+                },
+                "size": 10,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 74,
+                "right": 0.5,
+                "top": 42.5,
+                "bottom": 52.5
+              }
+            },
+            {
+              "type": "rectangle",
+              "name": "Site events",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "text"
+                },
+                "size": 14,
+                "align": "center",
+                "valign": "top"
+              },
+              "background": {
+                "color": {
+                  "fixed": "#ffffff08"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "orange"
+                },
+                "width": 2,
+                "radius": 10
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 74,
+                "right": 0.5,
+                "top": 51,
+                "bottom": 31
+              },
+              "connections": []
+            },
+            {
+              "type": "text",
+              "name": "Site events title",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": "Site events"
+                },
+                "color": {
+                  "fixed": "text"
+                },
+                "size": 12,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 74,
+                "right": 0.5,
+                "top": 52,
+                "bottom": 43
+              }
+            },
+            {
+              "type": "metric-value",
+              "name": "Site events rate",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "site_dlv_pps",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "orange"
+                },
+                "size": 16,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 74,
+                "right": 13,
+                "top": 57,
+                "bottom": 36
+              }
+            },
+            {
+              "type": "metric-value",
+              "name": "Site events lat",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "site_p50_seconds",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "text"
+                },
+                "size": 14,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 87,
+                "right": 0.5,
+                "top": 57,
+                "bottom": 36
+              }
+            },
+            {
+              "type": "text",
+              "name": "Site events note",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": "fanned out to the site (p50)"
+                },
+                "color": {
+                  "fixed": "#8e8e8e"
+                },
+                "size": 10,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 74,
+                "right": 0.5,
+                "top": 63.5,
+                "bottom": 31.5
+              }
+            },
+            {
+              "type": "rectangle",
+              "name": "Broadcasts",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "text"
+                },
+                "size": 14,
+                "align": "center",
+                "valign": "top"
+              },
+              "background": {
+                "color": {
+                  "fixed": "#ffffff08"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "orange"
+                },
+                "width": 2,
+                "radius": 10
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 74,
+                "right": 0.5,
+                "top": 72,
+                "bottom": 10
+              },
+              "connections": []
+            },
+            {
+              "type": "text",
+              "name": "Broadcasts title",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": "Broadcasts"
+                },
+                "color": {
+                  "fixed": "text"
+                },
+                "size": 12,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 74,
+                "right": 0.5,
+                "top": 73,
+                "bottom": 22
+              }
+            },
+            {
+              "type": "metric-value",
+              "name": "Broadcasts rate",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "bcast_pps",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "orange"
+                },
+                "size": 16,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 74,
+                "right": 13,
+                "top": 78,
+                "bottom": 15
+              }
+            },
+            {
+              "type": "metric-value",
+              "name": "Broadcasts lat",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "bcast_p50_seconds",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "text"
+                },
+                "size": 14,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 87,
+                "right": 0.5,
+                "top": 78,
+                "bottom": 15
+              }
+            },
+            {
+              "type": "text",
+              "name": "Broadcasts note",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": "hub \u2192 every device (p50)"
+                },
+                "color": {
+                  "fixed": "#8e8e8e"
+                },
+                "size": 10,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 74,
+                "right": 0.5,
+                "top": 84.5,
+                "bottom": 10.5
+              }
+            },
+            {
+              "type": "rectangle",
+              "name": "Prometheus",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "text"
+                },
+                "size": 14,
+                "align": "center",
+                "valign": "top"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "#5f6670"
+                },
+                "width": 2,
+                "radius": 10
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 22,
+                "right": 60,
+                "top": 88,
+                "bottom": 1
+              },
+              "connections": [
+                {
+                  "source": {
+                    "x": -1.0,
+                    "y": 0.0
+                  },
+                  "target": {
+                    "x": 0.0,
+                    "y": -1.0
+                  },
+                  "targetName": "Fleet",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#8e8e8e",
+                    "field": "up_ws-fleet"
+                  },
+                  "size": {
+                    "fixed": 1,
+                    "min": 2,
+                    "max": 12
+                  },
+                  "direction": "forward",
+                  "lineStyle": {
+                    "style": "dashed",
+                    "animate": false
+                  }
+                },
+                {
+                  "source": {
+                    "x": 1.0,
+                    "y": 0.0
+                  },
+                  "target": {
+                    "x": -0.65,
+                    "y": -1.0
+                  },
+                  "targetName": "Hub",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#8e8e8e",
+                    "field": "up_ws-server"
+                  },
+                  "size": {
+                    "fixed": 1,
+                    "min": 2,
+                    "max": 12
+                  },
+                  "direction": "forward",
+                  "lineStyle": {
+                    "style": "dashed",
+                    "animate": false
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "name": "prom title",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": "Prometheus \u00b7 scrapes every 5s"
+                },
+                "color": {
+                  "fixed": "#8e8e8e"
+                },
+                "size": 11,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 22,
+                "right": 60,
+                "top": 88,
+                "bottom": 1
+              }
+            },
+            {
+              "type": "text",
+              "name": "legend",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": "Line colour = p99 latency on that direction: telemetry acks to the hub, broadcasts to the devices (green < 10 ms, yellow < 50 ms, red \u2265 50 ms). No impairment proxy: this fleet runs on a clean local link. Dashed = Prometheus scrapes (red if a target is down)."
+                },
+                "color": {
+                  "fixed": "#8e8e8e"
+                },
+                "size": 10,
+                "align": "left",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "fixed": "transparent"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "transparent"
+                },
+                "width": 0
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 46,
+                "right": 27.5,
+                "top": 84,
+                "bottom": 0.5
+              }
+            }
+          ],
+          "background": {
+            "color": {
+              "fixed": "transparent"
+            }
+          },
+          "border": {
+            "color": {
+              "fixed": "transparent"
+            }
+          },
+          "constraint": {
+            "horizontal": "left",
+            "vertical": "top"
+          },
+          "placement": {
+            "left": 0,
+            "top": 0,
+            "width": 100,
+            "height": 100,
+            "rotation": 0
+          }
+        }
+      }
+    },
+    {
       "id": 108,
       "type": "row",
       "title": "Connections \u2014 one TCP + mutual-TLS connection per device",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 5,
+        "y": 23,
         "w": 24,
         "h": 1
       }
@@ -427,7 +3295,7 @@
       "description": "Fleet-side `devices_connected` against hub-side `connections_active`. Ramp-up shows as the climb; churn and reboots as the small dips.",
       "gridPos": {
         "x": 0,
-        "y": 6,
+        "y": 24,
         "w": 8,
         "h": 8
       },
@@ -488,7 +3356,7 @@
       "description": "Client-measured connect phases via `httptrace`: TCP connect, the TLS 1.3 handshake (full vs. resumed with a session ticket on reconnect), and the HTTP/1.1 `101 Switching Protocols` upgrade.",
       "gridPos": {
         "x": 8,
-        "y": 6,
+        "y": 24,
         "w": 8,
         "h": 8
       },
@@ -549,7 +3417,7 @@
       "description": "Why sessions end. Fleet side: `churn` (abrupt TCP drop injected by `--churn-every`), `reboot` (server command), `server_closed`, `connection_lost`. Hub side: `peer_closed` (close frame), `connection_lost` (socket died), `replaced` (same identity reconnected), `ping_timeout`.",
       "gridPos": {
         "x": 16,
-        "y": 6,
+        "y": 24,
         "w": 8,
         "h": 8
       },
@@ -610,7 +3478,7 @@
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 14,
+        "y": 32,
         "w": 24,
         "h": 1
       }
@@ -622,7 +3490,7 @@
       "description": "Every message type through the hub, stacked. `in`: telemetry, command results, site events from devices. `out`: acks, commands, site-event relays (one in, many out), broadcasts, welcomes.",
       "gridPos": {
         "x": 0,
-        "y": 15,
+        "y": 33,
         "w": 12,
         "h": 8
       },
@@ -678,7 +3546,7 @@
       "description": "Seen from the devices: telemetry ack round trip; site-event publish \u2192 peer receive (device \u2192 hub \u2192 other devices at the site); broadcast hub send \u2192 device receive.",
       "gridPos": {
         "x": 12,
-        "y": 15,
+        "y": 33,
         "w": 12,
         "h": 8
       },
@@ -749,7 +3617,7 @@
       "description": "Seen from the hub: command \u2192 result round trip for server-initiated commands, WebSocket ping \u2192 pong heartbeat, and how long one broadcast takes to enqueue to every session.",
       "gridPos": {
         "x": 0,
-        "y": 23,
+        "y": 41,
         "w": 8,
         "h": 8
       },
@@ -820,7 +3688,7 @@
       "description": "Server-initiated commands by outcome. `abandoned` means the device's session ended before it answered (e.g. churn); `timeout` means no answer within `--command-timeout`.",
       "gridPos": {
         "x": 8,
-        "y": 23,
+        "y": 41,
         "w": 8,
         "h": 8
       },
@@ -881,7 +3749,7 @@
       "description": "Application payload bytes per second through the hub (JSON only; WebSocket and TLS framing excluded).",
       "gridPos": {
         "x": 16,
-        "y": 23,
+        "y": 41,
         "w": 8,
         "h": 8
       },
