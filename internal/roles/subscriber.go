@@ -57,7 +57,7 @@ func (s Subscriber) Run(ctx context.Context) error {
 			)
 			if s.Metrics != nil {
 				if ts, ok := parseStampedPayload(string(msg.Payload)); ok {
-					s.Metrics.PublishLatency.Observe(time.Since(time.Unix(0, ts)).Seconds())
+					s.Metrics.PublishLatency.WithLabelValues(string(msg.Surface)).Observe(time.Since(time.Unix(0, ts)).Seconds())
 				}
 			}
 		}

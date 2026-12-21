@@ -8,7 +8,7 @@ It exercises three paths on one transport stack:
 2. HTTP/3 streaming uploads with SHA-256 verification
 3. HTTP/3 polling for `/state` and `/config/{clientID}`
 
-The repo also includes a profile-driven UDP proxy, Prometheus metrics, a fleet launcher, and demo / verification scripts.
+The repo also includes a profile-driven UDP proxy, Prometheus metrics, a 1000-device fleet that runs in one process, and demo / verification scripts.
 
 For contrast, it also ships a [WebSocket fleet](#websocket-fleet-1000-mutual-tls-connections): 1000 simulated devices, each holding its own `wss://` connection (TCP + TLS 1.3 with a per-device client certificate) to one hub.
 
@@ -61,12 +61,12 @@ PROFILE=wifi-good make run-proxy
 ROLE=mixed make run-client
 ```
 
-Launch a small fleet through the proxy:
+Launch the full fleet through the proxy: 1000 devices in one process, in sites of 50, each holding one QUIC connection that carries its polls, uploads, telemetry datagrams and command streams:
 
 ```sh
 make run-server
 PROFILE=cellular-3g make run-proxy
-COUNT=10 ROLE=mixed make run-fleet
+make run-fleet                       # COUNT=1000 SITE_SIZE=50 FLEET_RAMP=20s
 ```
 
 ## Metrics
@@ -78,7 +78,7 @@ Every binary exposes Prometheus metrics on a plain HTTP endpoint so a single Pro
 | server (mirror of the in-band `/metrics`) | `127.0.0.1:9103` | `--metrics-plain-addr` |
 | proxy | `127.0.0.1:9104` | `--metrics-addr` |
 | client (standalone) | none unless set | `--metrics-addr` |
-| fleet child `i` | `127.0.0.1:9200+i` | `--metrics-port-base` |
+| fleet (all QUIC devices) | `127.0.0.1:9106` | `--metrics-addr` |
 | wsserver (WebSocket hub) | `127.0.0.1:9107` | `--metrics-addr` |
 | wsfleet (all WebSocket devices) | `127.0.0.1:9108` | `--metrics-addr` |
 
@@ -108,8 +108,10 @@ PROM_RETENTION=24h PROM_RETENTION_SIZE=2GB make grafana # override
 Start the workload (quixiot binaries, background):
 
 ```sh
-make up                              # server + cellular-3g proxy + 10 mixed clients
-PROFILE=flaky COUNT=20 make up       # override profile / size
+make up PROFILE=flaky                # server + proxy + 1000 QUIC devices
+make up PROFILE=cellular-3g COUNT=200   # another profile, a smaller fleet
+make ws-up                           # the 1000-device WebSocket fleet, in the background
+make ws-down                         # stop it
 make status                          # RUNNING / stopped per component
 make logs                            # tail -F server + proxy + fleet
 make restart PROFILE=satellite       # swap profiles without losing Prometheus history
@@ -118,23 +120,22 @@ make down                            # SIGINT everything
 
 `make up` is storage-bounded by default: uploaded payloads in `var/uploads`
 are pruned to 1 GiB (`UPLOAD_MAX_BYTES=1073741824`), and each process log keeps
-three 10 MiB files (`LOG_MAX_FILES=3`, `LOG_MAX_BYTES=10485760`). Fleet child
-logs are written separately under `var/logs/clients/` so they cannot inflate
-`fleet.log`.
+three 10 MiB files (`LOG_MAX_FILES=3`, `LOG_MAX_BYTES=10485760`).
 
 Prefer to run a single component in the foreground (e.g. to watch server logs inline)? The existing `run-server`, `run-proxy`, `run-client`, `run-fleet` targets still work.
 
-Open Grafana at <http://127.0.0.1:3000/d/quixiot-overview> (admin / admin; anonymous viewer is also enabled). The dashboard opens with a live system diagram, then six rows:
+Open Grafana at <http://127.0.0.1:3000/d/quixiot-overview> (admin / admin; anonymous viewer is also enabled; `GF_PORT` moves it). The **QUIC fleet** dashboard follows the same order as the live page, one point per row:
 
-0. **How traffic flows** — a data-driven Canvas diagram: device fleet → impairment proxy → QUIC server → workloads, with Prometheus scrapes dashed. The proxy box puts each configured profile setting (`quixiot_proxy_profile_setting`) next to what the proxy observed itself doing. Links after the proxy are coloured by observed loss and sized by how much of the bandwidth cap is in use.
-1. **At a glance** — active QUIC connections, pubsub subscribers, proxy sessions, reconnects, drop rate, throughput
-2. **Network impairment** — drop rate by direction, enforced delay heatmap, packet rates, drops/dupes/reorders
-3. **QUIC resilience** — handshake duration heatmap, RTT per client, cumulative handshakes vs reconnects
-4. **WebTransport pubsub** — datagrams in/out by topic, datagram round-trip loss, publish-to-receive latency p50/p95/p99
-5. **HTTP/3 workload** — request rate by path, latency percentiles, upload bytes/sec, upload duration heatmap
-6. **Proxy detail** — bytes/sec by direction, sessions over time, enforced delay percentiles
+1. **At a glance**: devices connected, connections, reconnects, packet loss, poll time p99, telemetry arriving
+2. **How traffic flows**: a data-driven Canvas diagram of the 1000-device fleet → impairment proxy → QUIC server → workloads. The proxy box puts each configured profile setting (`quixiot_proxy_profile_setting`) next to what the proxy observed itself doing; links after the proxy are coloured by observed loss
+3. **The network does what the profile says**: packets dropped vs configured, the delay the proxy added, packet rates, duplicates and reorders, bandwidth per device vs the cap
+4. **The connections hold**: devices connected by site, round trip for every device, handshakes vs reconnects
+5. **Lost packets cost time, not answers**: poll time for every poll, poll and upload p50/p99, requests and failures, upload throughput, server request time
+6. **Datagrams are never resent**: share of telemetry (datagrams) and commands (streams) that arrive, against the expected (1 − p)², publish-to-arrival latency per surface, message rates, server drops
+7. **QUIC against TCP**: a placeholder for a TCP fleet
+8. **Proxy internals** and a collapsed **Glossary**
 
-Variables: `client_id`, `topic`, and `direction` filter every panel.
+The only variable is `direction`. Metrics carry no per-device labels: the fleet is one Prometheus target, and sites are the finest breakdown. The **WebSocket fleet** dashboard (<http://127.0.0.1:3000/d/quixiot-ws>) is described [below](#websocket-fleet-1000-mutual-tls-connections).
 
 Prometheus is also bounded by time and size (`PROM_RETENTION=1d`,
 `PROM_RETENTION_SIZE=1GB` by default). Tear it down (data volumes survive —
@@ -149,22 +150,18 @@ make grafana-status  # ps for the two containers
 
 ### Live system diagram (shareable page)
 
-`make grafana` also starts a small nginx container serving `deploy/flow/index.html` at <http://127.0.0.1:8090/> (`FLOW_PORT` overrides the port). It is a newspaper-style explainer of the same system, drawn with D3 from live Prometheus data:
+`make grafana` also starts a small nginx container serving `deploy/flow/index.html` at <http://127.0.0.1:8090/> (`FLOW_PORT` overrides the port). It is a newspaper-style explainer drawn with D3 from live Prometheus data. Every figure shows a whole fleet, and each section makes one point before the next begins:
 
-- a headline and summary written from the current numbers (profile, configured vs observed loss, reconnects)
-- a flow diagram where dots move at the packet rate the proxy sees; the share that falls into the "dropped" pile is the observed drop ratio, and the time a dot spends crossing the proxy follows the observed median delay
-- a "What TCP would do with the same packets" section that makes two points about QUIC versus HTTP/2 over TCP, plus its costs:
-  - head-of-line blocking: one lost upload packet over a shared TCP connection holds up the state polls and pubsub messages behind it, while QUIC holds up only the upload. A model run with the live loss rate, delay and upload rate shows how often each would happen
-  - handshakes: a sequence diagram scaled to the live round trip, showing TCP + TLS 1.3 needing one more round trip than QUIC before the first answer
-  - tradeoffs: blocked UDP and the need for a fallback, datagrams that are never resent, CPU cost, keepalives, and lost visibility for network tools
-  
-  QuixIoT only runs QUIC, so every TCP number is modeled rather than measured. The model gives both protocols the same packet losses and resend delay, and the page says so.
-- a second diagram for the [WebSocket fleet](#websocket-fleet-1000-mutual-tls-connections), when it is running. It draws every device as a square, one row per site. Outlined squares are the devices each site is missing, and squares blink red at the rate the fleet reports reconnects. Next to the hub are each message type's rate and median latency, and a waterfall of what one TCP + TLS 1.3 + WebSocket connect costs. A paragraph ties it to the TCP section below: on a clean local link nothing waits, but behind the QUIC fleet's proxy every connect would cost three round trips and a lost packet would hold up its whole connection
-- a configured-vs-observed chart for every impairment setting (loss, delay, duplicates, reorders, bandwidth)
+- **The QUIC fleet**: a headline written from the current numbers, and a figure that draws all 1000 devices as squares, one row per site, sending packets through the proxy to the server. The share of dots that falls into the "dropped" pile is the observed loss; squares blink red when a device reconnects
+- **The network does what the profile says**: configured vs observed for every impairment setting, bandwidth per device
+- **Lost packets cost time, not answers**: a histogram of every poll's duration, with two round trips, the median and the slowest 1% marked
+- **Datagrams are never resent**: the share of telemetry (datagrams) and commands (streams) that arrive, against the expected (1 − p)², and what resending costs streams in latency
+- **A second fleet: 1000 devices on WebSockets**, when `make ws-up` is running: every device, its site, reconnects, each message type's rate and latency, and what one TCP + TLS 1.3 + WebSocket connect costs
+- **QUIC against TCP**: a placeholder for a TCP fleet behind the same proxy, then what QUIC costs (blocked UDP, CPU, keepalives, visibility for network tools)
 
 nginx forwards `/api/v1/` to Prometheus, so the page needs no CORS setup. To open the file without the container, serve `deploy/flow/` with any static server and add `?prom=http://127.0.0.1:9090`; Prometheus allows cross-origin reads by default.
 
-Prometheus targets page: <http://127.0.0.1:9090/targets>. The fleet rewrites `deploy/targets/clients.json` on every start, and Prometheus's file_sd refreshes it every 5 s — so per-client breakdowns appear within a few seconds of `make run-fleet`.
+Prometheus targets page: <http://127.0.0.1:9090/targets>. The stack scrapes five targets: server, proxy and QUIC fleet (`quixiot-fleet`), plus the WebSocket hub and fleet.
 
 ## Demo And Verification
 
@@ -178,7 +175,7 @@ By default it starts:
 
 - server on `127.0.0.1:4444`
 - proxy on `127.0.0.1:4443` with `cellular-3g`
-- fleet with `10` mixed-role clients
+- the 1000-device QUIC fleet
 - a live metrics pane for server and proxy counters
 
 Run the scripted verification sweep:
@@ -197,12 +194,12 @@ Useful overrides:
 
 ```sh
 DURATION_SECONDS=10 PROFILES="wifi-good flaky" ./scripts/verify.sh
-COUNT=25 PROFILE=flaky ./scripts/demo.sh
+COUNT=200 PROFILE=flaky ./scripts/demo.sh
 ```
 
 ## WebSocket Fleet (1000 mutual-TLS connections)
 
-A second, independent workload: `wsserver` is a `wss://` hub and `wsfleet` simulates 1000 IoT devices. Each device holds **its own** WebSocket, so the run has 1000 TCP connections, 1000 TLS 1.3 handshakes, and 1000 client certificates. The QUIC side of quixiot goes the other way and coalesces a client's workloads onto one connection.
+A second, independent workload: `wsserver` is a `wss://` hub and `wsfleet` simulates 1000 IoT devices. Each device holds **its own** WebSocket, so the run has 1000 TCP connections, 1000 TLS 1.3 handshakes, and 1000 client certificates.
 
 ```sh
 make ws-sim                          # 1000 devices for 60s, then a pass/fail report
@@ -216,6 +213,8 @@ Or run the two sides separately (the fleet runs until Ctrl-C and prints the repo
 make run-wsserver
 make run-wsfleet WS_CHURN=2s
 ```
+
+Or keep it running in the background for Grafana and the live page: `make ws-up` (`WS_CHURN=2s make ws-up` to add churn) and `make ws-down`.
 
 ### Certificates: one CA, one cert per device
 
@@ -262,8 +261,8 @@ Knobs (Make variable → flag): `WS_COUNT` (`--count`), `WS_RAMP` (`--ramp`), `W
 - `make certs`: generate the local CA and server leaf
 - `make run-server`: run the server with local certs (plain metrics on `127.0.0.1:9103`)
 - `make run-proxy PROFILE=cellular-lte`: run the proxy (metrics on `127.0.0.1:9104`)
-- `make run-client ROLE=mixed`: run one client through the proxy (set `CLIENT_METRICS_ADDR=` empty to disable scraping)
-- `make run-fleet COUNT=50 ROLE=mixed`: run a fleet through the proxy (per-child metrics from `127.0.0.1:9200`+)
+- `make run-client ROLE=mixed`: run one device through the proxy, for debugging (metrics on `127.0.0.1:9105`, not scraped, so dashboards show only the fleet)
+- `make run-fleet COUNT=1000 SITE_SIZE=50`: run the QUIC fleet in one process through the proxy (metrics on `127.0.0.1:9106`)
 - `make up UPLOAD_MAX_BYTES=536870912 LOG_MAX_BYTES=5242880`: start the background stack with tighter upload/log caps
 - `make metrics`: print server and proxy metrics
 - `make verify`: run `scripts/verify.sh`
@@ -271,13 +270,14 @@ Knobs (Make variable → flag): `WS_COUNT` (`--count`), `WS_RAMP` (`--ramp`), `W
 - `make grafana`: start the docker-compose Prometheus + Grafana stack (`PROM_RETENTION=1d` default)
 - `make grafana-down`: stop the observability stack
 - `make grafana-logs` / `make grafana-status`: tail logs / show container status
-- `make up`: start server + proxy (`PROFILE`) + fleet (`COUNT` × `ROLE`) in the background with bounded upload/log storage
+- `make up`: start server + proxy (`PROFILE`) + QUIC fleet (`COUNT`, `SITE_SIZE`, `FLEET_RAMP`) in the background with bounded upload/log storage
 - `make down`: stop the background workload
 - `make restart`: down, then up (useful for swapping `PROFILE`)
-- `make status` / `make logs`: component state / `tail -F` over all three logs
+- `make status` / `make logs`: component state and devices connected / `tail -F` over the logs
 - `make ws-certs WS_CLIENTS=1000`: create or extend the WebSocket fleet PKI (CA + server + one cert per device)
 - `make run-wsserver` / `make run-wsfleet WS_COUNT=1000`: run the WebSocket hub / device fleet in the foreground
 - `make ws-sim WS_DURATION=60s WS_CHURN=2s`: one-shot WebSocket fleet run with a pass/fail report
+- `make ws-up` / `make ws-down`: start / stop the WebSocket hub and fleet in the background
 
 ## Expected Behavior
 
@@ -298,7 +298,7 @@ The verification script checks:
 ## Repo Layout
 
 ```text
-cmd/{server,client,proxy,fleet}    binaries (HTTP/3 + QUIC stack)
+cmd/{server,client,proxy,fleet}    binaries (HTTP/3 + QUIC stack; fleet runs 1000 devices in one process)
 cmd/{wsserver,wsfleet}             WebSocket hub + 1000-device fleet (wss://, mutual TLS)
 internal/                          implementation packages
 configs/                           proxy impairment profiles

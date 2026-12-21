@@ -10,6 +10,7 @@ import (
 
 	"github.com/quic-go/webtransport-go"
 
+	"quixiot/internal/metrics"
 	"quixiot/internal/wire"
 )
 
@@ -132,7 +133,7 @@ func (s *Session) datagramReader() {
 		}
 		if frame.Kind != wire.KindPub {
 			if s.broker.metrics != nil {
-				s.broker.metrics.PubSubDrops.WithLabelValues("wt_datagram", frame.Topic, "incoming_non_pub").Inc()
+				s.broker.metrics.PubSubDrops.WithLabelValues("wt_datagram", metrics.TopicKind(frame.Topic), "incoming_non_pub").Inc()
 			}
 			s.logger.Warn("drop non-pub datagram", "kind", frame.Kind, "topic", frame.Topic)
 			continue
@@ -154,7 +155,7 @@ func (s *Session) datagramWriter() {
 			}
 			if len(data) > maxDatagramBytes {
 				if s.broker.metrics != nil {
-					s.broker.metrics.PubSubDrops.WithLabelValues("wt_datagram", frame.Topic, "outgoing_oversize").Inc()
+					s.broker.metrics.PubSubDrops.WithLabelValues("wt_datagram", metrics.TopicKind(frame.Topic), "outgoing_oversize").Inc()
 				}
 				s.logger.Warn("drop oversized outgoing datagram", "topic", frame.Topic, "bytes", len(data))
 				continue

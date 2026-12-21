@@ -90,6 +90,10 @@ func (c *Client) getSharedConn(ctx context.Context) (*sharedConn, error) {
 	if err != nil {
 		return nil, err
 	}
+	if c.dialed && c.metrics != nil {
+		c.metrics.Reconnects.Inc()
+	}
+	c.dialed = true
 	c.shared = shared
 	return shared, nil
 }

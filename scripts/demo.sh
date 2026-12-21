@@ -6,8 +6,7 @@ cd "$ROOT"
 
 SESSION="${SESSION:-quixiot-demo}"
 PROFILE="${PROFILE:-cellular-3g}"
-COUNT="${COUNT:-10}"
-ROLE="${ROLE:-mixed}"
+COUNT="${COUNT:-1000}"
 SERVER_ADDR="${SERVER_ADDR:-127.0.0.1:4444}"
 PROXY_LISTEN="${PROXY_LISTEN:-127.0.0.1:4443}"
 PROXY_UPSTREAM="${PROXY_UPSTREAM:-127.0.0.1:4444}"
@@ -68,7 +67,7 @@ EOF
 
 server_cmd="cd \"$ROOT\" && SERVER_ADDR=\"$SERVER_ADDR\" LOG_LEVEL=info make run-server"
 proxy_cmd="cd \"$ROOT\" && PROXY_LISTEN=\"$PROXY_LISTEN\" PROXY_UPSTREAM=\"$PROXY_UPSTREAM\" PROXY_METRICS_ADDR=\"$PROXY_METRICS_ADDR\" PROFILE=\"$PROFILE\" LOG_LEVEL=info make run-proxy"
-fleet_cmd="cd \"$ROOT\" && SERVER_URL=\"$CLIENT_SERVER_URL\" COUNT=\"$COUNT\" ROLE=\"$ROLE\" LOG_LEVEL=info make run-fleet"
+fleet_cmd="cd \"$ROOT\" && SERVER_URL=\"$CLIENT_SERVER_URL\" COUNT=\"$COUNT\" LOG_LEVEL=info make run-fleet"
 
 tmux new-session -d -s "$SESSION" -c "$ROOT"
 tmux split-window -h -t "$SESSION":0 -c "$ROOT"
