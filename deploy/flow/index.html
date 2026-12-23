@@ -66,6 +66,8 @@
   }
   .notice code { font-size: 13px; background: #f3f3f3; padding: 1px 5px; }
   .notice[hidden] { display: none; }
+  .notice.alert { border-top-color: var(--loss); }
+  .notice.alert p { margin: 0; }
 
   /* keys */
   .db-key { display: flex; flex-wrap: wrap; gap: 6px 22px; font: 400 13px var(--sans); color: #333; margin: 12px 0 10px; }
@@ -165,6 +167,7 @@
     <h1 id="headline">Reading the network…</h1>
     <p class="deck" id="deck">This page draws a fleet of simulated devices from live Prometheus data. The first numbers arrive within a few seconds.</p>
     <p class="dateline" id="dateline">Connecting to Prometheus</p>
+    <div class="notice alert" id="alerts" role="alert" hidden></div>
   </header>
 
   <figure class="wide" aria-labelledby="flow-title">
@@ -420,9 +423,17 @@ const num = (rows) => (rows.length ? fin(rows[0].v) : null);
 const byLabel = (rows, label) => Object.fromEntries(rows.map((r) => [r.m[label], fin(r.v)]));
 const sitesOf = (rows) => rows.map((r) => ({ site: r.m.site, n: fin(r.v) ?? 0 })).sort((a, b) => d3.ascending(a.site, b.site));
 
+// What deploy/prometheus-rules.yml says is broken right now.
+async function firingAlerts() {
+  const res = await fetch(`${PROM}/api/v1/alerts`, { cache: "no-store" });
+  if (!res.ok) return [];
+  const body = await res.json();
+  return (body.data?.alerts ?? []).filter((a) => a.state === "firing" && a.annotations?.summary).map((a) => a.annotations.summary).sort();
+}
+
 async function load() {
   const keys = Object.keys(QUERIES);
-  const results = await Promise.all(keys.map((k) => query(QUERIES[k])));
+  const [alerts, ...results] = await Promise.all([firingAlerts().catch(() => []), ...keys.map((k) => query(QUERIES[k]))]);
   const r = Object.fromEntries(keys.map((k, i) => [k, results[i]]));
 
   const cfg = { to_server: {}, to_client: {} };
@@ -434,6 +445,7 @@ async function load() {
 
   return {
     at: new Date(),
+    alerts,
     profile: r.profile[0]?.m.name ?? null,
     hasSettings: r.setting.length > 0,
     cfg, obs,
@@ -601,6 +613,8 @@ function writeStory(s) {
   else if (held != null && held >= 0.2) h = `Every packet waits about ${ms(held)}. All ${count(n)} connections hold anyway.`;
   else h = `${count(n)} devices on a clean link, every connection steady`;
   d3.select("#headline").text(h);
+  d3.select("#alerts").attr("hidden", s.alerts.length ? null : true)
+    .selectAll("p").data(s.alerts.length ? ["Something is broken beyond the packet loss:", ...s.alerts] : []).join("p").text((d) => d);
 
   const devs = f.devices
     ? `${count(f.devices)} simulated devices each hold one QUIC connection to a server, and send state polls, file uploads and pubsub messages over it.`

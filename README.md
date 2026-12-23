@@ -112,15 +112,28 @@ make up PROFILE=flaky                # server + proxy + 1000 QUIC devices
 make up PROFILE=cellular-3g COUNT=200   # another profile, a smaller fleet
 make ws-up                           # the 1000-device WebSocket fleet, in the background
 make ws-down                         # stop it
-make status                          # RUNNING / stopped per component
+make status                          # RUNNING / stopped per component, and anything broken
 make logs                            # tail -F server + proxy + fleet
 make restart PROFILE=satellite       # swap profiles without losing Prometheus history
-make down                            # SIGINT everything
+make down                            # SIGINT everything and wait until it has stopped
 ```
 
 `make up` is storage-bounded by default: uploaded payloads in `var/uploads`
-are pruned to 1 GiB (`UPLOAD_MAX_BYTES=1073741824`), and each process log keeps
-three 10 MiB files (`LOG_MAX_FILES=3`, `LOG_MAX_BYTES=10485760`).
+are pruned to 1 GiB (`UPLOAD_MAX_BYTES=1073741824`), oldest first, and each
+process log keeps three 10 MiB files (`LOG_MAX_FILES=3`,
+`LOG_MAX_BYTES=10485760`). The server lists the upload directory once, at
+start-up, and tracks it in memory from then on, so give each server its own.
+
+#### When something is broken
+
+Lossy profiles are meant to lose packets, so loss alone is never a problem.
+[`deploy/prometheus-rules.yml`](deploy/prometheus-rules.yml) says what is:
+
+- **DevicesOffline**: the server has pubsub sessions for fewer than 90% of the fleet for 2 minutes. This is counted at the server, because a device can believe it is connected after its session has died.
+- **WorkFailing**: more than 10% of polls, uploads or published messages fail for a minute. A request that gets no answer within `--request-timeout` (30 s) counts as failed.
+
+Firing alerts appear at the top of the live page, in `make status`, and at
+<http://127.0.0.1:9090/alerts>.
 
 Prefer to run a single component in the foreground (e.g. to watch server logs inline)? The existing `run-server`, `run-proxy`, `run-client`, `run-fleet` targets still work.
 
@@ -300,9 +313,9 @@ Knobs (Make variable → flag): `WS_COUNT` (`--count`), `WS_RAMP` (`--ramp`), `W
 - `make grafana-down`: stop the observability stack
 - `make grafana-logs` / `make grafana-status`: tail logs / show container status
 - `make up`: start server + proxy (`PROFILE`) + QUIC fleet (`COUNT`, `SITE_SIZE`, `FLEET_RAMP`) in the background with bounded upload/log storage
-- `make down`: stop the background workload
+- `make down`: stop the background workload and wait for it; a shutdown that hangs is ended after `STOP_WAIT=15` seconds
 - `make restart`: down, then up (useful for swapping `PROFILE`)
-- `make status` / `make logs`: component state and devices connected / `tail -F` over the logs
+- `make status` / `make logs`: component state, devices connected and firing alerts / `tail -F` over the logs
 - `make ws-certs WS_CLIENTS=1000`: create or extend the WebSocket fleet PKI (CA + server + one cert per device)
 - `make run-wsserver` / `make run-wsfleet WS_COUNT=1000`: run the WebSocket hub / device fleet in the foreground
 - `make ws-sim WS_DURATION=60s WS_CHURN=2s`: one-shot WebSocket fleet run with a pass/fail report
@@ -334,7 +347,7 @@ cmd/{wsserver,wsfleet}             WebSocket hub + 1000-device fleet (wss://, mu
 internal/                          implementation packages
 configs/                           proxy impairment profiles
 scripts/                           demo, verify, and helper tooling
-deploy/                            docker-compose, prometheus.yml, Grafana provisioning + dashboards
+deploy/                            docker-compose, prometheus.yml and alert rules, Grafana provisioning + dashboards
 testdata/                          fixture area
 var/{certs,uploads,logs,run}/       runtime artifacts (gitignored)
 ```

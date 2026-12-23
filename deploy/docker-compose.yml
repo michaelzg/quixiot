@@ -11,6 +11,7 @@ services:
       - --web.enable-admin-api
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus-rules.yml:/etc/prometheus/rules.yml:ro
       - prom-data:/prometheus
     ports:
       - "${PROM_PORT:-9090}:9090"
