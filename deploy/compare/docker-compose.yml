@@ -50,6 +50,9 @@ x-fleet-args: &fleet-args
   - --telemetry-interval=${CMP_TELEMETRY:-1s}
   - --command-interval=${CMP_COMMAND:-2s}
   - --upload-cycle=${CMP_UPLOAD_CYCLE:-10m}
+  # Let slow requests finish: giving up on them would cut the slowest ones,
+  # the very thing being compared, out of the measurements.
+  - --request-timeout=0
   - --metrics-addr=:9106
   - --netem-profile=${PROFILE:-flaky}
   - --log-level=${LOG_LEVEL:-info}

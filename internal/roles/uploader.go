@@ -19,6 +19,7 @@ type Uploader struct {
 	Client   UploaderClient
 	ClientID string
 	Interval time.Duration
+	Timeout  time.Duration // give up on an upload after this long; 0 waits forever
 	Size     int64
 	Logger   *slog.Logger
 	Metrics  *metrics.ClientMetrics
@@ -78,6 +79,8 @@ func (u Uploader) failed(ctx context.Context, err error) {
 }
 
 func (u Uploader) UploadOnce(ctx context.Context, seq int64) error {
+	ctx, cancel := withTimeout(ctx, u.Timeout)
+	defer cancel()
 	start := time.Now()
 	name := fmt.Sprintf("%s-%03d.bin", safeID(u.ClientID), seq)
 	seed := seq + 1

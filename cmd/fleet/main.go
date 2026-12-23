@@ -13,8 +13,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"os/signal"
-	"syscall"
 
 	"quixiot/internal/client"
 	"quixiot/internal/fleet"
@@ -51,6 +49,7 @@ func run(args []string) error {
 	uploadCycle := fs.Duration("upload-cycle", 0, "alternate uploads on and off, half this period each, aligned to the wall clock (0 = always on); the off half is the head-of-line control")
 	netemProfile := fs.String("netem-profile", "", "shape this host's egress (the to_server direction) with tc netem using this proxy profile (Linux, needs NET_ADMIN)")
 	netemSubnet := fs.String("netem-subnet", "", "with --netem-profile: shape the interface whose address is in this CIDR")
+	requestTimeout := fs.Duration("request-timeout", def.RequestTimeout, "give up on a poll, an upload or a session's setup after this long and count it as failed (0 = wait as long as the connection lives)")
 	retryMin := fs.Duration("retry-min", def.RetryMin, "first wait before a device redials")
 	retryMax := fs.Duration("retry-max", def.RetryMax, "longest wait before a device redials")
 	metricsAddr := fs.String("metrics-addr", "127.0.0.1:9106", "Prometheus metrics listen address (plain HTTP, empty disables)")
@@ -98,6 +97,7 @@ func run(args []string) error {
 	cfg.PollInterval, cfg.UploadInterval, cfg.UploadSize = *pollInterval, *uploadInterval, *uploadSize
 	cfg.TelemetryInterval, cfg.CommandInterval, cfg.PayloadSize = *telemetryInterval, *commandInterval, *payloadSize
 	cfg.UploadCycle = *uploadCycle
+	cfg.RequestTimeout = *requestTimeout
 	cfg.RetryMin, cfg.RetryMax = *retryMin, *retryMax
 	cfg.Logger = log
 	if *deviceLogs {
@@ -106,7 +106,7 @@ func run(args []string) error {
 	cfg.Metrics = clientMetrics
 	cfg.Fleet = metrics.NewFleet(clientMetrics.Registry)
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := sysutil.SignalContext(context.Background())
 	defer stop()
 	// Shape before any device dials: the GSO cap netem needs only reaches
 	// sockets created after it. Every device shares the interface.

@@ -8,9 +8,7 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/signal"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -20,6 +18,7 @@ import (
 	"quixiot/internal/logging"
 	"quixiot/internal/metrics"
 	"quixiot/internal/roles"
+	"quixiot/internal/sysutil"
 )
 
 type clientConfig struct {
@@ -185,7 +184,7 @@ func run(args []string) error {
 	}
 	defer c.Close()
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := sysutil.SignalContext(context.Background())
 	defer stop()
 	if err := startMetricsServer(ctx, cfg.MetricsAddr, clientMetrics.Registry, log); err != nil {
 		return err

@@ -15,9 +15,7 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/signal"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -28,6 +26,7 @@ import (
 	"quixiot/internal/metrics"
 	"quixiot/internal/netem"
 	quixserver "quixiot/internal/server"
+	"quixiot/internal/sysutil"
 	"quixiot/internal/tlsutil"
 )
 
@@ -183,7 +182,7 @@ func run(args []string) error {
 		return err
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := sysutil.SignalContext(context.Background())
 	defer stop()
 
 	serverMetrics := metrics.NewServer()

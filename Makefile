@@ -385,20 +385,31 @@ up: build certs
 	@echo "  caps: uploads=$(UPLOAD_MAX_BYTES) bytes, logs=$(LOG_MAX_FILES)x$(LOG_MAX_BYTES) bytes per process"
 	@echo "  grafana:    http://127.0.0.1:$(GF_PORT)/d/quixiot-overview  (run 'make grafana' first if needed)"
 
-# Stop the workload. Sends SIGINT for an orderly QUIC close.
+# Stop the workload: SIGINT for an orderly QUIC close, then wait until the
+# processes are gone, so `make restart` finds the ports free. A shutdown that
+# hangs gets a SIGTERM after STOP_WAIT seconds, which ends it.
+STOP_WAIT ?= 15
 down:
-	@for name in fleet proxy server; do \
+	@pids=""; for name in fleet proxy server; do \
 		pidfile=$(STACK_RUN_DIR)/$$name.pid; \
 		if [ -f $$pidfile ]; then \
 			pid=$$(cat $$pidfile); \
 			if [ -n "$$pid" ] && kill -0 $$pid 2>/dev/null; then \
 				echo "down: stopping $$name (pid $$pid)"; \
 				kill -INT $$pid 2>/dev/null || true; \
+				pids="$$pids $$pid"; \
 			fi; \
 			rm -f $$pidfile; \
 		fi; \
-	done
-	@sleep 1
+	done; \
+	alive() { for pid in $$pids; do if kill -0 $$pid 2>/dev/null; then printf ' %s' $$pid; fi; done; }; \
+	n=0; while [ -n "$$(alive)" ] && [ $$n -lt $(STOP_WAIT) ]; do sleep 1; n=$$((n+1)); done; \
+	for pid in $$(alive); do \
+		echo "down: pid $$pid is still running after $(STOP_WAIT)s, sending SIGTERM"; \
+		kill -TERM $$pid 2>/dev/null || true; \
+	done; \
+	n=0; while [ -n "$$(alive)" ] && [ $$n -lt 5 ]; do sleep 1; n=$$((n+1)); done; \
+	if [ -n "$$(alive)" ]; then echo "down: could not stop pid$$(alive)" >&2; exit 1; fi
 	@echo "down: done"
 
 restart: down up
@@ -415,6 +426,7 @@ status:
 	@connected=$$(curl -fsS http://$(FLEET_METRICS_ADDR)/metrics 2>/dev/null | awk '/^quixiot_fleet_devices_connected /{print $$2}'); \
 	wsconnected=$$(curl -fsS http://$(WS_FLEET_METRICS_ADDR)/metrics 2>/dev/null | awk '/^quixiot_ws_fleet_devices_connected /{print $$2}'); \
 	printf "  QUIC devices connected: %s, WebSocket devices connected: %s\n" "$${connected:-0}" "$${wsconnected:-0}"
+	@curl -fsS -m 5 http://127.0.0.1:$(PROM_PORT)/api/v1/alerts 2>/dev/null | tr '{' '\n' | grep '"state":"firing"' | sed -nE 's/^"summary":"([^"]*)".*/  BROKEN: \1/p' | sort -u
 
 # Follow all three logs together. Ctrl-C to exit.
 logs:
@@ -446,9 +458,9 @@ help:
 	@echo "  grafana-logs     tail compose logs"
 	@echo "  grafana-status   show compose container status"
 	@echo "  up               start server + proxy (PROFILE=$(PROFILE)) + fleet (COUNT=$(COUNT)) in background with bounded logs/uploads"
-	@echo "  down             stop the background workload (SIGINT)"
+	@echo "  down             stop the background workload (SIGINT) and wait for it"
 	@echo "  restart          down then up"
-	@echo "  status           show running/stopped state per component and connected devices"
+	@echo "  status           show running/stopped state per component, connected devices and firing alerts"
 	@echo "  logs             tail -F server + proxy + fleet logs"
 	@echo "  compare          QUIC vs h2 vs h1 fleets in Docker behind one tc netem profile (PROFILE=flaky COUNT=6)"
 	@echo "  compare-down     stop and remove the quixiot-cmp-* containers"

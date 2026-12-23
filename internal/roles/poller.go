@@ -19,6 +19,7 @@ type Poller struct {
 	Client   PollerClient
 	ClientID string
 	Interval time.Duration
+	Timeout  time.Duration // give up on a poll after this long; 0 waits forever
 	Logger   *slog.Logger
 	Metrics  *metrics.ClientMetrics
 	// Uploads labels each poll by whether uploads ran while it was in
@@ -61,6 +62,8 @@ func (p Poller) Run(ctx context.Context) error {
 }
 
 func (p Poller) PollOnce(ctx context.Context) error {
+	ctx, cancel := withTimeout(ctx, p.Timeout)
+	defer cancel()
 	start := time.Now()
 	state, err := p.Client.GetState(ctx)
 	if err != nil {

@@ -8,10 +8,8 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -21,6 +19,7 @@ import (
 	"quixiot/internal/logging"
 	"quixiot/internal/metrics"
 	"quixiot/internal/proxy"
+	"quixiot/internal/sysutil"
 )
 
 type proxyConfig struct {
@@ -142,7 +141,7 @@ func run(args []string) error {
 	}
 	defer p.Close()
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := sysutil.SignalContext(context.Background())
 	defer stop()
 	if err := serveMetrics(ctx, cfg.MetricsAddr, proxyMetrics.Registry, log); err != nil {
 		_ = p.Close()

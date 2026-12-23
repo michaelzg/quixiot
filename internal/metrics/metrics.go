@@ -231,7 +231,7 @@ func NewClient(transport string) *ClientMetrics {
 	})
 	failures := counter(prometheus.CounterOpts{
 		Name: "client_failures_total",
-		Help: "Polls, uploads and publishes that returned an error, by transport and role.",
+		Help: "Session setups (connect), polls, uploads and publishes that failed or timed out, by transport and role.",
 	}, "role")
 	handshake := vec(prometheus.HistogramOpts{
 		Name:    "client_handshake_duration_seconds",
@@ -330,7 +330,7 @@ func NewClient(transport string) *ClientMetrics {
 	}
 	register(reg, reconnects, failures, handshake, rtt, messages, publish, upload, uploadBytes, poll, conns,
 		retrans, segsOut, inflight, cwnd, notSent, quicLost, quicSent)
-	for _, role := range []string{"poll", "upload", "publish"} {
+	for _, role := range []string{"connect", "poll", "upload", "publish"} {
 		m.Failures.WithLabelValues(role)
 	}
 	return m

@@ -4,6 +4,11 @@ import (
 	"context"
 	"log/slog"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"runtime"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -225,6 +230,178 @@ func TestUploadsOnFollowsTheWallClock(t *testing.T) {
 	if !fleet.UploadsOn(0, base.Add(45*time.Second)) {
 		t.Error("uploads off without a cycle")
 	}
+}
+
+// TestDevicesGiveUpOnAServerThatNeverAnswers: the connection is fine, but no
+// request on it is ever answered. Devices must count that and keep retrying.
+func TestDevicesGiveUpOnAServerThatNeverAnswers(t *testing.T) {
+	paths, err := tlsutil.GenerateLocal(t.TempDir(), []string{"127.0.0.1"}, time.Hour)
+	if err != nil {
+		t.Fatalf("GenerateLocal: %v", err)
+	}
+	tlsConf, err := tlsutil.LoadServerTLS(paths.Server, paths.ServerKey)
+	if err != nil {
+		t.Fatalf("LoadServerTLS: %v", err)
+	}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	srv.TLS = tlsConf
+	srv.StartTLS()
+	defer srv.Close()
+
+	cfg := fleet.Defaults()
+	cfg.ServerURL, cfg.CAFile, cfg.Transport = srv.URL, paths.CA, metrics.TransportH1
+	cfg.Count, cfg.Ramp = 2, 0
+	cfg.RequestTimeout = 100 * time.Millisecond
+	cfg.RetryMin, cfg.RetryMax = 10*time.Millisecond, 20*time.Millisecond
+	cfg.Logger = slog.New(slog.DiscardHandler)
+	cfg.Metrics = metrics.NewClient(cfg.Transport)
+	cfg.Fleet = metrics.NewFleet(cfg.Metrics.Registry)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- fleet.Run(ctx, cfg) }()
+	waitFor(t, 20*time.Second, "failed connects to be counted and retried", func() bool {
+		return testutil.ToFloat64(cfg.Metrics.Failures.WithLabelValues("connect")) >= 4
+	})
+	if got := testutil.ToFloat64(cfg.Fleet.DevicesConnected); got != 0 {
+		t.Errorf("%v devices claim to be connected", got)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Errorf("Run: %v", err)
+	}
+}
+
+// TestFleetStopsWhenTheNetworkIsGone: `make down` stops the proxy and the
+// server along with the fleet, so nothing the devices send while they shut
+// down is ever acknowledged. Stopping must not wait for that.
+func TestFleetStopsWhenTheNetworkIsGone(t *testing.T) {
+	paths, err := tlsutil.GenerateLocal(t.TempDir(), []string{"127.0.0.1"}, time.Hour)
+	if err != nil {
+		t.Fatalf("GenerateLocal: %v", err)
+	}
+	for _, transport := range []string{metrics.TransportQUIC, metrics.TransportH2, metrics.TransportH1} {
+		t.Run(transport, func(t *testing.T) {
+			t.Parallel()
+			target, _ := startServer(t, transport, paths)
+			url, cut := startRelay(t, transport, target)
+			cfg := fleet.Defaults()
+			cfg.ServerURL, cfg.CAFile, cfg.Transport = url, paths.CA, transport
+			cfg.Count, cfg.Ramp = 8, 0
+			// Always busy: every kind of request is under way when the network goes.
+			cfg.PollInterval, cfg.TelemetryInterval, cfg.CommandInterval = 5*time.Millisecond, 5*time.Millisecond, 5*time.Millisecond
+			cfg.UploadInterval, cfg.UploadSize = 5*time.Millisecond, 4<<20
+			cfg.Logger = slog.New(slog.DiscardHandler)
+			cfg.Metrics = metrics.NewClient(transport)
+			cfg.Fleet = metrics.NewFleet(cfg.Metrics.Registry)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- fleet.Run(ctx, cfg) }()
+			waitFor(t, 30*time.Second, "devices to connect", func() bool {
+				return testutil.ToFloat64(cfg.Fleet.DevicesConnected) == 8
+			})
+			cut()
+			time.Sleep(2 * time.Second) // fill the queues that no longer drain
+			start := time.Now()
+			cancel()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Errorf("Run: %v", err)
+				}
+				t.Logf("stopped in %v", time.Since(start).Round(time.Millisecond))
+			case <-time.After(10 * time.Second):
+				buf := make([]byte, 4<<20)
+				t.Fatalf("still running 10 s after being stopped:\n%s", buf[:runtime.Stack(buf, true)])
+			}
+		})
+	}
+}
+
+// startRelay forwards traffic to the server at target until cut is called;
+// after that everything sent into it silently disappears.
+func startRelay(t *testing.T, transport, target string) (url string, cut func()) {
+	t.Helper()
+	target = strings.TrimPrefix(target, "https://")
+	var dead atomic.Bool
+	if transport != metrics.TransportQUIC {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ln.Close() })
+		pipe := func(dst, src net.Conn) {
+			buf := make([]byte, 32<<10)
+			for !dead.Load() {
+				n, err := src.Read(buf)
+				if err != nil {
+					return
+				}
+				if !dead.Load() {
+					_, _ = dst.Write(buf[:n])
+				}
+			}
+		}
+		go func() {
+			for {
+				in, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				out, err := net.Dial("tcp", target)
+				if err != nil {
+					_ = in.Close()
+					return
+				}
+				t.Cleanup(func() { _ = in.Close(); _ = out.Close() })
+				go pipe(out, in)
+				go pipe(in, out)
+			}
+		}()
+		return "https://" + ln.Addr().String(), func() { dead.Store(true) }
+	}
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pc.Close() })
+	go func() {
+		conns := map[string]net.Conn{}
+		buf := make([]byte, 64<<10)
+		for {
+			n, from, err := pc.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			if dead.Load() {
+				continue
+			}
+			up := conns[from.String()]
+			if up == nil {
+				if up, err = net.Dial("udp", target); err != nil {
+					return
+				}
+				t.Cleanup(func() { _ = up.Close() })
+				conns[from.String()] = up
+				go func() {
+					buf := make([]byte, 64<<10)
+					for {
+						n, err := up.Read(buf)
+						if err != nil {
+							return
+						}
+						if !dead.Load() {
+							_, _ = pc.WriteTo(buf[:n], from)
+						}
+					}
+				}()
+			}
+			_, _ = up.Write(buf[:n])
+		}
+	}()
+	return "https://" + pc.LocalAddr().String(), func() { dead.Store(true) }
 }
 
 func TestRunRejectsUnknownTransport(t *testing.T) {

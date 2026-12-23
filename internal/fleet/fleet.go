@@ -48,6 +48,11 @@ type Config struct {
 	// Polls and pubsub latencies are labelled uploads="on"/"off" by phase.
 	UploadCycle time.Duration
 
+	// RequestTimeout bounds each poll, each upload and the setup of a device's
+	// session. Running out counts as a failure. 0 waits as long as the
+	// connection lives.
+	RequestTimeout time.Duration
+
 	RetryMin time.Duration // wait before redialling, doubled per quick failure
 	RetryMax time.Duration
 
@@ -74,10 +79,14 @@ func Defaults() Config {
 		TelemetryInterval: 2 * time.Second,
 		CommandInterval:   7 * time.Second,
 		PayloadSize:       256,
+		RequestTimeout:    30 * time.Second,
 		RetryMin:          time.Second,
 		RetryMax:          30 * time.Second,
 	}
 }
+
+// closeGrace is how long a stopping device may take to end its session.
+const closeGrace = 2 * time.Second
 
 // DeviceID names device n (1-based), e.g. device00042.
 func DeviceID(n int) string { return fmt.Sprintf("device%05d", n) }
@@ -97,6 +106,8 @@ func (c Config) validate() error {
 		return errors.New("fleet: workload intervals must be positive")
 	case c.UploadSize < 0 || c.PayloadSize <= 0:
 		return errors.New("fleet: upload size must be non-negative and payload size positive")
+	case c.RequestTimeout < 0:
+		return errors.New("fleet: request timeout must be non-negative")
 	case c.UploadCycle < 0:
 		return errors.New("fleet: upload cycle must be non-negative")
 	case c.RetryMin <= 0 || c.RetryMax < c.RetryMin:
@@ -248,6 +259,13 @@ func (d *device) run(ctx context.Context) {
 		return
 	}
 	defer c.Close()
+	// Once stopped, a device gets a moment to say goodbye. After that its
+	// connections are cut, because the other end may be gone already and
+	// whatever still waits for it would hold up the whole fleet's exit.
+	stop := context.AfterFunc(ctx, func() {
+		time.AfterFunc(closeGrace, func() { _ = c.Close() })
+	})
+	defer stop()
 
 	wait := d.cfg.RetryMin
 	for ctx.Err() == nil {
@@ -268,19 +286,37 @@ func (d *device) run(ctx context.Context) {
 	}
 }
 
-func (d *device) session(ctx context.Context, c *client.Client) error {
-	// Mixed returns on the first role error without stopping the others, so
-	// give it a context that ends with this session.
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	cfg := d.cfg
+// connect opens the device's pubsub session, giving up after RequestTimeout.
+// The session lives as long as ctx, so setup can't run under a deadline of
+// its own: running out of time cancels ctx, and the attempt with it.
+func (d *device) connect(ctx context.Context, cancel context.CancelFunc, c *client.Client) (client.DeviceConfig, *client.PubSubSession, error) {
+	if d.cfg.RequestTimeout > 0 {
+		timer := time.AfterFunc(d.cfg.RequestTimeout, cancel)
+		defer timer.Stop()
+	}
 	dc, err := c.GetConfig(ctx, d.id)
 	if err != nil {
-		return fmt.Errorf("get config: %w", err)
+		return dc, nil, fmt.Errorf("get config: %w", err)
 	}
 	ps, err := c.ConnectPubSub(ctx, d.id)
 	if err != nil {
-		return fmt.Errorf("connect pubsub: %w", err)
+		return dc, nil, fmt.Errorf("connect pubsub: %w", err)
+	}
+	return dc, ps, nil
+}
+
+func (d *device) session(parent context.Context, c *client.Client) error {
+	// Mixed returns on the first role error without stopping the others, so
+	// give it a context that ends with this session.
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	cfg := d.cfg
+	dc, ps, err := d.connect(ctx, cancel, c)
+	if err != nil {
+		if parent.Err() == nil {
+			cfg.Metrics.Failures.WithLabelValues("connect").Inc()
+		}
+		return err
 	}
 	defer ps.Close()
 
@@ -294,8 +330,8 @@ func (d *device) session(ctx context.Context, c *client.Client) error {
 		uploads, enabled = d.uploadState, d.uploadsEnabled
 	}
 	return roles.Mixed{
-		Poller: roles.Poller{Client: c, ClientID: d.id, Interval: cfg.PollInterval, Logger: log, Metrics: cfg.Metrics, Uploads: uploads},
-		Uploader: roles.Uploader{Client: trackedUploads{d, c}, ClientID: d.id, Interval: cfg.UploadInterval, Size: cfg.UploadSize,
+		Poller: roles.Poller{Client: c, ClientID: d.id, Interval: cfg.PollInterval, Timeout: cfg.RequestTimeout, Logger: log, Metrics: cfg.Metrics, Uploads: uploads},
+		Uploader: roles.Uploader{Client: trackedUploads{d, c}, ClientID: d.id, Interval: cfg.UploadInterval, Timeout: cfg.RequestTimeout, Size: cfg.UploadSize,
 			Logger: log, Metrics: cfg.Metrics, Enabled: enabled},
 		Publisher: roles.Publisher{Session: ps, ClientID: d.id, TelemetryTopic: dc.TelemetryTopic, CommandTopic: dc.CommandTopic,
 			TelemetryInterval: cfg.TelemetryInterval, CommandInterval: cfg.CommandInterval, PayloadSize: cfg.PayloadSize,

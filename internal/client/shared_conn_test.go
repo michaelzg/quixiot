@@ -4,11 +4,13 @@ import (
 	"context"
 	"log/slog"
 	"net"
+	"net/http"
 	"testing"
 	"time"
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
+	"github.com/quic-go/webtransport-go"
 
 	"quixiot/internal/tlsutil"
 )
@@ -82,5 +84,68 @@ func TestFailedDialLeavesTheClientUsable(t *testing.T) {
 				t.Errorf("Close: %v", err)
 			}
 		})
+	}
+}
+
+// TestConnectPubSubStopsWithItsContext: the server takes the CONNECT request
+// and never answers it, on a connection that is otherwise fine.
+func TestConnectPubSubStopsWithItsContext(t *testing.T) {
+	paths, err := tlsutil.GenerateLocal(t.TempDir(), []string{"127.0.0.1"}, time.Hour)
+	if err != nil {
+		t.Fatalf("GenerateLocal: %v", err)
+	}
+	tlsConf, err := tlsutil.LoadServerTLS(paths.Server, paths.ServerKey)
+	if err != nil {
+		t.Fatalf("LoadServerTLS: %v", err)
+	}
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("ListenPacket: %v", err)
+	}
+	defer pc.Close()
+	asked := make(chan struct{}, 1)
+	srv := &http3.Server{
+		TLSConfig:       http3.ConfigureTLSConfig(tlsConf),
+		EnableDatagrams: true,
+		Handler: http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			asked <- struct{}{}
+			<-r.Context().Done()
+		}),
+	}
+	webtransport.ConfigureHTTP3Server(srv)
+	go func() { _ = srv.Serve(pc) }()
+	defer srv.Close()
+
+	c, err := New(Options{
+		BaseURL: "https://" + pc.LocalAddr().String(),
+		CAFile:  paths.CA,
+		Logger:  slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer c.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.ConnectPubSub(ctx, "device00001")
+		done <- err
+	}()
+	select {
+	case <-asked:
+	case err := <-done:
+		t.Fatalf("ConnectPubSub returned before the server saw the request: %v", err)
+	case <-time.After(15 * time.Second):
+		t.Fatal("the server never saw the request")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("ConnectPubSub succeeded without an answer")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("ConnectPubSub still waiting 10 s after its context ended")
 	}
 }

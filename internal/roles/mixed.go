@@ -69,6 +69,16 @@ func (m Mixed) Run(ctx context.Context) error {
 	}
 }
 
+// withTimeout bounds one request; a role with no Timeout waits as long as the
+// connection lives. Without a bound, a server that accepts a request and never
+// answers looks like a quiet device rather than a failing one.
+func withTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if d <= 0 {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, d)
+}
+
 func doneChannel(wg *sync.WaitGroup) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {

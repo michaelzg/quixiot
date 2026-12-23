@@ -46,6 +46,8 @@ type tcpClients struct {
 
 	mu     sync.Mutex
 	dialed map[string]bool
+	open   map[*trackedConn]struct{}
+	closed bool
 }
 
 func newTCPClients(c *Client) *tcpClients {
@@ -54,6 +56,7 @@ func newTCPClients(c *Client) *tcpClients {
 		transports: make(map[string]*http.Transport),
 		clients:    make(map[string]*http.Client),
 		dialed:     make(map[string]bool),
+		open:       make(map[*trackedConn]struct{}),
 	}
 	if c.transport == metrics.TransportH2 {
 		tr := t.newTransport(connShared, true)
@@ -74,10 +77,36 @@ func newTCPClients(c *Client) *tcpClients {
 
 func (t *tcpClients) forRole(role string) *http.Client { return t.clients[role] }
 
+// close drops every connection, busy ones included, which ends whatever is
+// still running on them. Closing only idle connections would leave a request
+// or a pubsub stream waiting for a network that may be gone.
 func (t *tcpClients) close() {
-	for _, tr := range t.transports {
-		tr.CloseIdleConnections()
+	t.mu.Lock()
+	t.closed = true
+	open := t.open
+	t.open = nil
+	t.mu.Unlock()
+	for conn := range open {
+		_ = conn.Close()
 	}
+}
+
+// track remembers an open connection for close, or refuses it if the client
+// has been closed meanwhile.
+func (t *tcpClients) track(conn *trackedConn) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed {
+		return false
+	}
+	t.open[conn] = struct{}{}
+	return true
+}
+
+func (t *tcpClients) untrack(conn *trackedConn) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.open, conn)
 }
 
 func (t *tcpClients) newTransport(conn string, h2 bool) *http.Transport {
@@ -130,9 +159,14 @@ func (t *tcpClients) dialer(conn string, h2 bool) func(ctx context.Context, netw
 			return nil, err
 		}
 		tracked := &trackedConn{Conn: raw}
+		tracked.untrack = func() { t.untrack(tracked) }
+		if !t.track(tracked) {
+			_ = raw.Close()
+			return nil, errClientClosed
+		}
 		tc := tls.Client(tracked, cfg)
 		if err := tc.HandshakeContext(ctx); err != nil {
-			_ = raw.Close()
+			_ = tracked.Close()
 			return nil, fmt.Errorf("client: TLS handshake with %s: %w", addr, err)
 		}
 		if got := tc.ConnectionState().NegotiatedProtocol; got != cfg.NextProtos[0] {
@@ -180,11 +214,11 @@ func (t *tcpClients) connected(conn string, tracked *trackedConn, handshake time
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	go sampler.Watch(ctx, tcpInfoInterval)
-	tracked.onClose = func() {
+	tracked.setOnClose(func() {
 		cancel()
 		sampler.Sample() // the last second, before the socket goes
 		gauge.Dec()
-	}
+	})
 }
 
 // trackedConn is the TCP connection under TLS, so closing the TLS
@@ -192,14 +226,35 @@ func (t *tcpClients) connected(conn string, tracked *trackedConn, handshake time
 type trackedConn struct {
 	net.Conn
 	once    sync.Once
+	untrack func()
+
+	mu      sync.Mutex
+	closed  bool
 	onClose func()
+}
+
+// setOnClose registers f to run before the connection closes, at once if it
+// already has.
+func (c *trackedConn) setOnClose(f func()) {
+	c.mu.Lock()
+	closed := c.closed
+	c.onClose = f
+	c.mu.Unlock()
+	if closed {
+		f()
+	}
 }
 
 func (c *trackedConn) Close() error {
 	c.once.Do(func() {
-		if c.onClose != nil {
-			c.onClose()
+		c.mu.Lock()
+		c.closed = true
+		onClose := c.onClose
+		c.mu.Unlock()
+		if onClose != nil {
+			onClose()
 		}
+		c.untrack()
 	})
 	return c.Conn.Close()
 }
