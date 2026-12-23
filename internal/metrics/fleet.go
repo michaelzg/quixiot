@@ -10,6 +10,7 @@ type FleetMetrics struct {
 	Devices          prometheus.Gauge
 	DevicesConnected prometheus.Gauge
 	SiteConnected    *prometheus.GaugeVec
+	UploadsEnabled   prometheus.Gauge
 }
 
 // NewFleet registers the fleet gauges on reg, normally the shared
@@ -19,19 +20,24 @@ func NewFleet(reg *prometheus.Registry) *FleetMetrics {
 		Devices: prometheus.NewGauge(prometheus.GaugeOpts{
 			Namespace: namespace,
 			Name:      "fleet_devices",
-			Help:      "Configured number of simulated QUIC devices.",
+			Help:      "Configured number of simulated devices.",
 		}),
 		DevicesConnected: prometheus.NewGauge(prometheus.GaugeOpts{
 			Namespace: namespace,
 			Name:      "fleet_devices_connected",
-			Help:      "Devices with an open QUIC connection and pubsub session.",
+			Help:      "Devices with an open connection and pubsub session.",
 		}),
 		SiteConnected: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Namespace: namespace,
 			Name:      "fleet_site_connected",
 			Help:      "Connected devices per site.",
 		}, []string{"site"}),
+		UploadsEnabled: prometheus.NewGauge(prometheus.GaugeOpts{
+			Namespace: namespace,
+			Name:      "fleet_uploads_enabled",
+			Help:      "1 while the fleet's scheduled uploads run, 0 while they are paused (the --upload-cycle control phase).",
+		}),
 	}
-	register(reg, m.Devices, m.DevicesConnected, m.SiteConnected)
+	register(reg, m.Devices, m.DevicesConnected, m.SiteConnected, m.UploadsEnabled)
 	return m
 }

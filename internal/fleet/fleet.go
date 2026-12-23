@@ -1,10 +1,14 @@
-// Package fleet runs a fleet of simulated QUIC devices inside one process.
+// Package fleet runs a fleet of simulated devices inside one process.
 //
-// Each device is a goroutine with its own client, so its own UDP socket and
-// QUIC connection: to the impairment proxy every device is a separate flow,
-// impaired on its own. Devices run the mixed role (state polls, uploads,
-// telemetry and commands over pubsub), are grouped into sites of SiteSize,
-// and redial when their connection or pubsub session ends.
+// Each device is a goroutine with its own client, so its own sockets and
+// connections: to the impairment proxy (or netem) every device is a separate
+// flow, impaired on its own. Devices run the mixed role (state polls,
+// uploads, telemetry and commands over pubsub), are grouped into sites of
+// SiteSize, and redial when their connection or pubsub session ends.
+//
+// Transport picks the stack: quic (one QUIC connection per device), h2 (one
+// TCP connection per device carrying everything) or h1 (three TCP
+// connections per device). The workload is identical in every mode.
 package fleet
 
 import (
@@ -26,6 +30,7 @@ import (
 type Config struct {
 	ServerURL   string
 	CAFile      string
+	Transport   string // quic (default), h2 or h1
 	Count       int
 	FirstDevice int // number of the first device, so fleets can split the ID space
 	SiteSize    int
@@ -37,6 +42,11 @@ type Config struct {
 	TelemetryInterval time.Duration
 	CommandInterval   time.Duration
 	PayloadSize       int
+	// UploadCycle, when positive, alternates uploads on and off: on for the
+	// first half of each cycle, off for the second. Phases follow the wall
+	// clock, so fleets started apart (one per transport) switch together.
+	// Polls and pubsub latencies are labelled uploads="on"/"off" by phase.
+	UploadCycle time.Duration
 
 	RetryMin time.Duration // wait before redialling, doubled per quick failure
 	RetryMax time.Duration
@@ -87,12 +97,26 @@ func (c Config) validate() error {
 		return errors.New("fleet: workload intervals must be positive")
 	case c.UploadSize < 0 || c.PayloadSize <= 0:
 		return errors.New("fleet: upload size must be non-negative and payload size positive")
+	case c.UploadCycle < 0:
+		return errors.New("fleet: upload cycle must be non-negative")
 	case c.RetryMin <= 0 || c.RetryMax < c.RetryMin:
 		return errors.New("fleet: need 0 < retry-min <= retry-max")
 	case c.Metrics == nil || c.Fleet == nil:
 		return errors.New("fleet: metrics are required")
 	}
+	if _, err := client.ParseTransport(c.Transport); err != nil {
+		return fmt.Errorf("fleet: %w", err)
+	}
 	return nil
+}
+
+// UploadsOn reports whether uploads run at t under cycle (always when cycle
+// is zero). Phases are aligned to the Unix epoch.
+func UploadsOn(cycle time.Duration, t time.Time) bool {
+	if cycle <= 0 {
+		return true
+	}
+	return t.UnixNano()%int64(cycle) < int64(cycle)/2
 }
 
 // Run starts every device and blocks until ctx ends and all devices stop.
@@ -109,6 +133,11 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 
 	cfg.Fleet.Devices.Set(float64(cfg.Count))
+	if cfg.UploadCycle > 0 {
+		go trackUploadPhase(ctx, cfg)
+	} else {
+		cfg.Fleet.UploadsEnabled.Set(1)
+	}
 	last := cfg.FirstDevice + cfg.Count - 1
 	for n := cfg.FirstDevice; n <= last; n += cfg.SiteSize {
 		cfg.Fleet.SiteConnected.WithLabelValues(SiteFor(n, cfg.SiteSize)).Set(0)
@@ -147,16 +176,72 @@ type device struct {
 	n         int
 	id, site  string
 	connected *atomic.Int64
+
+	uploading  atomic.Int32 // uploads in flight right now
+	lastUpload atomic.Int64 // UnixNano when the latest upload ended
+}
+
+// trackUploadPhase keeps the uploads-enabled gauge in step with the cycle.
+func trackUploadPhase(ctx context.Context, cfg Config) {
+	t := time.NewTicker(250 * time.Millisecond)
+	defer t.Stop()
+	for {
+		v := 0.0
+		if UploadsOn(cfg.UploadCycle, time.Now()) {
+			v = 1
+		}
+		cfg.Fleet.UploadsEnabled.Set(v)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// uploadsEnabled gates the device's scheduled uploads.
+func (d *device) uploadsEnabled() bool { return UploadsOn(d.cfg.UploadCycle, time.Now()) }
+
+// uploadState labels a poll or pubsub message "off" only if, for its whole
+// flight, uploads were switched off and none of this device's was still
+// finishing: the control for head-of-line blocking behind upload segments.
+func (d *device) uploadState(since time.Time) string {
+	now := time.Now()
+	if UploadsOn(d.cfg.UploadCycle, since) || UploadsOn(d.cfg.UploadCycle, now) ||
+		d.uploading.Load() > 0 || d.lastUpload.Load() >= since.UnixNano() {
+		return metrics.UploadsOn
+	}
+	// A phase that flipped on and back off during a long flight.
+	if now.Sub(since) >= d.cfg.UploadCycle/2 {
+		return metrics.UploadsOn
+	}
+	return metrics.UploadsOff
+}
+
+// trackedUploads counts the device's uploads in flight for uploadState.
+type trackedUploads struct {
+	d *device
+	c roles.UploaderClient
+}
+
+func (t trackedUploads) UploadDeterministic(ctx context.Context, name string, size int64, seed int64) (client.UploadResult, error) {
+	t.d.uploading.Add(1)
+	defer func() {
+		t.d.lastUpload.Store(time.Now().UnixNano())
+		t.d.uploading.Add(-1)
+	}()
+	return t.c.UploadDeterministic(ctx, name, size, seed)
 }
 
 // run keeps one client (one QUIC connection at a time) for the device's
 // lifetime and reopens its pubsub session whenever it ends.
 func (d *device) run(ctx context.Context) {
 	c, err := client.New(client.Options{
-		BaseURL: d.cfg.ServerURL,
-		CAFile:  d.cfg.CAFile,
-		Logger:  d.cfg.DeviceLogger,
-		Metrics: d.cfg.Metrics,
+		BaseURL:   d.cfg.ServerURL,
+		CAFile:    d.cfg.CAFile,
+		Transport: d.cfg.Transport,
+		Logger:    d.cfg.DeviceLogger,
+		Metrics:   d.cfg.Metrics,
 	})
 	if err != nil {
 		d.cfg.DeviceLogger.Error("device setup failed", "device", d.id, "error", err)
@@ -203,14 +288,20 @@ func (d *device) session(ctx context.Context, c *client.Client) error {
 	defer d.setConnected(false)
 
 	log := cfg.DeviceLogger.With("device", d.id, "site", d.site)
+	var uploads roles.UploadState
+	var enabled func() bool
+	if cfg.UploadCycle > 0 {
+		uploads, enabled = d.uploadState, d.uploadsEnabled
+	}
 	return roles.Mixed{
-		Poller: roles.Poller{Client: c, ClientID: d.id, Interval: cfg.PollInterval, Logger: log, Metrics: cfg.Metrics},
-		Uploader: roles.Uploader{Client: c, ClientID: d.id, Interval: cfg.UploadInterval, Size: cfg.UploadSize,
-			Logger: log, Metrics: cfg.Metrics},
+		Poller: roles.Poller{Client: c, ClientID: d.id, Interval: cfg.PollInterval, Logger: log, Metrics: cfg.Metrics, Uploads: uploads},
+		Uploader: roles.Uploader{Client: trackedUploads{d, c}, ClientID: d.id, Interval: cfg.UploadInterval, Size: cfg.UploadSize,
+			Logger: log, Metrics: cfg.Metrics, Enabled: enabled},
 		Publisher: roles.Publisher{Session: ps, ClientID: d.id, TelemetryTopic: dc.TelemetryTopic, CommandTopic: dc.CommandTopic,
 			TelemetryInterval: cfg.TelemetryInterval, CommandInterval: cfg.CommandInterval, PayloadSize: cfg.PayloadSize,
 			Logger: log, Metrics: cfg.Metrics},
-		Subscriber: roles.Subscriber{Session: ps, Topics: []string{dc.TelemetryTopic, dc.CommandTopic}, Logger: log, Metrics: cfg.Metrics},
+		Subscriber: roles.Subscriber{Session: ps, Topics: []string{dc.TelemetryTopic, dc.CommandTopic}, Logger: log, Metrics: cfg.Metrics,
+			Uploads: uploads},
 	}.Run(ctx)
 }
 

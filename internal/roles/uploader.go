@@ -22,6 +22,10 @@ type Uploader struct {
 	Size     int64
 	Logger   *slog.Logger
 	Metrics  *metrics.ClientMetrics
+	// Enabled, when set, is asked before each scheduled upload; a false
+	// skips that upload. The TCP comparison uses it to stop uploads for a
+	// while, as a control.
+	Enabled func() bool
 }
 
 func (u Uploader) Run(ctx context.Context) error {
@@ -39,8 +43,10 @@ func (u Uploader) Run(ctx context.Context) error {
 	}
 
 	var seq int64
-	if err := u.UploadOnce(ctx, seq); err != nil {
-		u.failed(ctx, err)
+	if u.enabled() {
+		if err := u.UploadOnce(ctx, seq); err != nil {
+			u.failed(ctx, err)
+		}
 	}
 
 	ticker := time.NewTicker(u.Interval)
@@ -51,6 +57,9 @@ func (u Uploader) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
+			if !u.enabled() {
+				continue
+			}
 			seq++
 			if err := u.UploadOnce(ctx, seq); err != nil {
 				u.failed(ctx, err)
@@ -58,6 +67,8 @@ func (u Uploader) Run(ctx context.Context) error {
 		}
 	}
 }
+
+func (u Uploader) enabled() bool { return u.Enabled == nil || u.Enabled() }
 
 func (u Uploader) failed(ctx context.Context, err error) {
 	u.logger().Error("upload failed", "error", err)

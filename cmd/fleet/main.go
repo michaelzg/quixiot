@@ -1,8 +1,9 @@
-// Command fleet runs a fleet of simulated QUIC devices against cmd/server,
-// normally through cmd/proxy.
+// Command fleet runs a fleet of simulated devices against cmd/server,
+// normally through cmd/proxy (QUIC) or behind tc netem (every transport, in
+// the compare containers).
 //
-// Every device is a goroutine with its own QUIC connection (and UDP socket),
-// so the proxy impairs each device's link separately; see internal/fleet.
+// Every device is a goroutine with its own connections and sockets, so the
+// proxy impairs each device's link separately; see internal/fleet.
 // All devices share one metrics registry: a thousand devices are one
 // Prometheus target, and the client_* series add up across the fleet.
 package main
@@ -15,9 +16,11 @@ import (
 	"os/signal"
 	"syscall"
 
+	"quixiot/internal/client"
 	"quixiot/internal/fleet"
 	"quixiot/internal/logging"
 	"quixiot/internal/metrics"
+	"quixiot/internal/netem"
 	"quixiot/internal/sysutil"
 )
 
@@ -32,9 +35,10 @@ func run(args []string) error {
 	fs := flag.NewFlagSet("fleet", flag.ContinueOnError)
 	def := fleet.Defaults()
 
-	serverURL := fs.String("server-url", def.ServerURL, "HTTP/3 server base URL (point it at the proxy)")
+	serverURL := fs.String("server-url", def.ServerURL, "server base URL (point it at the proxy for QUIC)")
 	caFile := fs.String("ca-file", def.CAFile, "CA certificate PEM path")
-	count := fs.Int("count", def.Count, "number of devices (one QUIC connection each)")
+	transport := fs.String("transport", metrics.TransportQUIC, "transport: quic (one QUIC connection per device), h2 (one TLS TCP connection per device) or h1 (three per device)")
+	count := fs.Int("count", def.Count, "number of devices")
 	firstDevice := fs.Int("first-device", def.FirstDevice, "first device number, to split IDs across fleet processes")
 	siteSize := fs.Int("site-size", def.SiteSize, "devices per site")
 	ramp := fs.Duration("ramp", def.Ramp, "spread device start-up over this long (0 = all at once)")
@@ -44,6 +48,9 @@ func run(args []string) error {
 	telemetryInterval := fs.Duration("telemetry-interval", def.TelemetryInterval, "time between telemetry datagrams per device")
 	commandInterval := fs.Duration("command-interval", def.CommandInterval, "time between command messages per device")
 	payloadSize := fs.Int("pubsub-payload-size", def.PayloadSize, "bytes per pubsub message")
+	uploadCycle := fs.Duration("upload-cycle", 0, "alternate uploads on and off, half this period each, aligned to the wall clock (0 = always on); the off half is the head-of-line control")
+	netemProfile := fs.String("netem-profile", "", "shape this host's egress (the to_server direction) with tc netem using this proxy profile (Linux, needs NET_ADMIN)")
+	netemSubnet := fs.String("netem-subnet", "", "with --netem-profile: shape the interface whose address is in this CIDR")
 	retryMin := fs.Duration("retry-min", def.RetryMin, "first wait before a device redials")
 	retryMax := fs.Duration("retry-max", def.RetryMax, "longest wait before a device redials")
 	metricsAddr := fs.String("metrics-addr", "127.0.0.1:9106", "Prometheus metrics listen address (plain HTTP, empty disables)")
@@ -61,6 +68,10 @@ func run(args []string) error {
 	}
 	if *ramp < 0 {
 		return fmt.Errorf("fleet: ramp must be non-negative")
+	}
+	transportName, err := client.ParseTransport(*transport)
+	if err != nil {
+		return fmt.Errorf("fleet: %w", err)
 	}
 
 	log, err := logging.New(logging.Options{
@@ -80,12 +91,13 @@ func run(args []string) error {
 			"limit", limit, "devices", *count, "hint", "raise it with `ulimit -n`")
 	}
 
-	clientMetrics := metrics.NewClient()
+	clientMetrics := metrics.NewClient(transportName)
 	cfg := def
-	cfg.ServerURL, cfg.CAFile = *serverURL, *caFile
+	cfg.ServerURL, cfg.CAFile, cfg.Transport = *serverURL, *caFile, transportName
 	cfg.Count, cfg.FirstDevice, cfg.SiteSize, cfg.Ramp = *count, *firstDevice, *siteSize, *ramp
 	cfg.PollInterval, cfg.UploadInterval, cfg.UploadSize = *pollInterval, *uploadInterval, *uploadSize
 	cfg.TelemetryInterval, cfg.CommandInterval, cfg.PayloadSize = *telemetryInterval, *commandInterval, *payloadSize
+	cfg.UploadCycle = *uploadCycle
 	cfg.RetryMin, cfg.RetryMax = *retryMin, *retryMax
 	cfg.Logger = log
 	if *deviceLogs {
@@ -96,10 +108,24 @@ func run(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// Shape before any device dials: the GSO cap netem needs only reaches
+	// sockets created after it. Every device shares the interface.
+	if *netemProfile != "" {
+		undo, err := netem.ApplyProfile(ctx, netem.ProfileOptions{
+			Profile: *netemProfile, Subnet: *netemSubnet, Scale: *count,
+			Direction: netem.ToServer, Transport: transportName,
+			Registry: clientMetrics.Registry, Logger: log,
+		})
+		if err != nil {
+			return err
+		}
+		defer undo()
+	}
 	if err := metrics.ServePlain(ctx, *metricsAddr, clientMetrics.Registry, log); err != nil {
 		return err
 	}
 	log.Info("fleet starting", "devices", *count, "sites", (*count+*siteSize-1) / *siteSize,
-		"server_url", *serverURL, "ramp", ramp.String(), "metrics_addr", *metricsAddr)
+		"transport", transportName, "server_url", *serverURL, "ramp", ramp.String(),
+		"upload_cycle", uploadCycle.String(), "metrics_addr", *metricsAddr)
 	return fleet.Run(ctx, cfg)
 }

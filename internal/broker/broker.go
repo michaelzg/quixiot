@@ -15,12 +15,19 @@ const (
 	SurfaceStream   Surface = "stream"
 )
 
+// subscriber is one pubsub session the broker fans messages out to: a
+// WebTransport Session over QUIC, or a ConnSession over TCP.
+type subscriber interface {
+	enqueueDatagram(frame wire.Frame)
+	enqueueStream(frame wire.Frame)
+}
+
 type Broker struct {
 	logger  *slog.Logger
 	metrics *metrics.ServerMetrics
 
 	mu     sync.RWMutex
-	topics map[string]map[*Session]struct{}
+	topics map[string]map[subscriber]struct{}
 }
 
 func New(log *slog.Logger, m *metrics.ServerMetrics) *Broker {
@@ -30,7 +37,7 @@ func New(log *slog.Logger, m *metrics.ServerMetrics) *Broker {
 	return &Broker{
 		logger:  log,
 		metrics: m,
-		topics:  make(map[string]map[*Session]struct{}),
+		topics:  make(map[string]map[subscriber]struct{}),
 	}
 }
 
@@ -39,7 +46,7 @@ func (b *Broker) Publish(frame wire.Frame, surface Surface) {
 		b.metrics.Bytes.WithLabelValues(string(surfaceLabel(surface)), "in").Add(float64(len(frame.Payload)))
 	}
 	b.mu.RLock()
-	subscribers := make([]*Session, 0, len(b.topics[frame.Topic]))
+	subscribers := make([]subscriber, 0, len(b.topics[frame.Topic]))
 	for sess := range b.topics[frame.Topic] {
 		subscribers = append(subscribers, sess)
 	}
@@ -55,13 +62,13 @@ func (b *Broker) Publish(frame wire.Frame, surface Surface) {
 	}
 }
 
-func (b *Broker) subscribe(sess *Session, topic string) {
+func (b *Broker) subscribe(sess subscriber, topic string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
 	subs := b.topics[topic]
 	if subs == nil {
-		subs = make(map[*Session]struct{})
+		subs = make(map[subscriber]struct{})
 		b.topics[topic] = subs
 	}
 	subs[sess] = struct{}{}
@@ -70,7 +77,7 @@ func (b *Broker) subscribe(sess *Session, topic string) {
 	}
 }
 
-func (b *Broker) unsubscribe(sess *Session, topic string) {
+func (b *Broker) unsubscribe(sess subscriber, topic string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -87,7 +94,7 @@ func (b *Broker) unsubscribe(sess *Session, topic string) {
 	}
 }
 
-func (b *Broker) removeSession(sess *Session) {
+func (b *Broker) removeSession(sess subscriber) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -108,6 +115,8 @@ func surfaceLabel(surface Surface) string {
 		return "wt_datagram"
 	case SurfaceStream:
 		return "wt_stream"
+	case surfaceConn:
+		return "tcp_stream"
 	default:
 		return string(surface)
 	}

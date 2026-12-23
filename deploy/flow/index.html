@@ -104,6 +104,54 @@
   .costs li:first-child { border-top-color: var(--ink); }
   .costs b { display: block; font: 700 15.5px/1.35 var(--sans); margin-bottom: 3px; }
 
+  /* the TCP twin */
+  .chapter code, .point code { font: 400 0.82em/1 ui-monospace, Menlo, monospace; background: #f3f3f3; padding: 1px 5px; }
+  .stacks { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px 22px; margin-top: 14px; }
+  .stack { border-top: 1px solid var(--ink); padding-top: 8px; min-width: 0; }
+  .stack h5 { font: 700 15px/1.3 var(--sans); margin: 0; display: flex; align-items: center; gap: 7px; }
+  .stack h5 i { display: inline-block; width: 11px; height: 11px; border-radius: 2px; }
+  .stack .st-sub { font: 400 12.5px/1.4 var(--sans); color: #4d4d4d; margin: 3px 0 6px; min-height: 3.2em; }
+  .stack svg { display: block; width: 100%; height: auto; }
+  .stack dl { margin: 6px 0 0; font: 400 12.5px/1.45 var(--sans); }
+  .stack dl div { display: flex; justify-content: space-between; gap: 8px; border-top: 1px solid var(--rule); padding: 3px 0; }
+  .stack dt { color: #4d4d4d; }
+  .stack dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
+  @media (max-width: 640px) {
+    .stacks { grid-template-columns: 1fr; }
+    .stack .st-sub { min-height: 0; }
+  }
+
+  .dist { display: grid; grid-template-columns: 1fr 1fr; gap: 26px 28px; margin-top: 10px; }
+  .dist-panel { position: relative; min-width: 0; }
+  .dist-panel h5 { font: 700 13.5px/1.3 var(--sans); margin: 0 0 2px; }
+  .dist-panel .dp-row { font: 500 12px/1.3 var(--sans); color: var(--graphite); margin: 0 0 4px; text-transform: uppercase; letter-spacing: 0.04em; }
+  .dist-panel svg { display: block; width: 100%; overflow: visible; touch-action: pan-y; }
+  .dist-panel .dp-foot { font: 400 12.5px/1.5 var(--sans); color: #333; margin: 4px 0 0; }
+  .dist-panel .dp-foot span { white-space: nowrap; margin-right: 10px; }
+  .dist-panel .dp-foot i, .key-chip { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 4px; vertical-align: 0; }
+  .tip {
+    position: absolute; pointer-events: none; background: #fff; border: 1px solid #cfcfcf; box-shadow: 0 2px 6px rgba(0,0,0,0.08);
+    padding: 6px 8px; font: 400 12px/1.45 var(--sans); color: var(--ink); white-space: nowrap; z-index: 2;
+  }
+  .tip b { font-weight: 700; }
+  .tip[hidden] { display: none; }
+  @media (max-width: 600px) { .dist { grid-template-columns: 1fr; } }
+
+  details.tbl { margin: 16px 0 0; font: 400 13px/1.4 var(--sans); }
+  details.tbl summary { cursor: pointer; color: var(--up); font-weight: 600; }
+  .tbl-scroll { overflow-x: auto; }
+  .tbl table { border-collapse: collapse; margin-top: 8px; font-variant-numeric: tabular-nums; min-width: 520px; width: 100%; }
+  .tbl th, .tbl td { padding: 4px 8px; text-align: right; border-bottom: 1px solid var(--rule); }
+  .tbl td:not(:first-child), .tbl th:not(:first-child) { white-space: nowrap; }
+  .tbl th:first-child, .tbl td:first-child, .tbl th:nth-child(2), .tbl td:nth-child(2) { text-align: left; }
+  .tbl thead th { font-weight: 700; border-bottom: 1px solid var(--ink); }
+
+  .small-head { font: 700 15.5px/1.3 var(--sans); margin: 0 0 6px; }
+  .caveats { list-style: none; padding: 0; margin: 0; }
+  .caveats li { border-top: 1px solid var(--rule); padding: 10px 0 9px; font: 400 14.5px/1.5 var(--sans); color: #333; }
+  .caveats b { color: var(--ink); }
+  .measured { font: 600 10.5px/1 var(--sans); letter-spacing: 0.06em; text-transform: uppercase; color: var(--graphite); border: 1px solid #cfcfcf; padding: 2px 4px 1px; border-radius: 2px; vertical-align: 2px; margin-left: 6px; }
+
   footer.column { margin-top: 56px; border-top: 1px solid var(--rule); padding-top: 14px; }
   footer p { font: 400 13px/1.55 var(--sans); color: #4d4d4d; margin: 0 0 8px; }
   footer code { font-size: 12px; }
@@ -225,12 +273,57 @@
     <p id="ws-prose"></p>
   </section>
 
-  <section class="chapter" aria-labelledby="vs-title">
-    <h2 id="vs-title">QUIC against TCP</h2>
-    <div class="placeholder" role="note">
-      <b>Coming next: the same fleet over TCP</b>
-      <p>A third fleet of 1,000 devices will run the same polls, uploads and pubsub over HTTP/1.1 and HTTP/2 on TCP, behind the same proxy and the same profile. This section will set it beside the QUIC fleet, measured, on the same network.</p>
-    </div>
+  <section class="chapter" id="tcp" aria-labelledby="vs-title">
+    <h2 id="vs-title">What TCP does with the same packets</h2>
+    <p id="vs-summary">Three more fleets can run side by side in Docker: the same devices doing the same work over QUIC, over HTTP/2 and over HTTP/1.1, with Linux dropping and delaying their packets by the same profile. Start them with <code>make compare PROFILE=flaky COUNT=6</code> and this section fills in with what they measure.</p>
+    <div class="notice" id="cmp-notice" role="status" hidden></div>
+  </section>
+
+  <figure class="fig" aria-labelledby="stk-title">
+    <figcaption class="g-head">
+      <h4 id="stk-title">Three fleets, one network<span class="measured">Measured</span></h4>
+      <p id="stk-sub">The same devices, polls, uploads and pubsub messages, carried three ways. Each gray line is one connection, and each colored thread inside it one ordered sequence of bytes.</p>
+    </figcaption>
+    <div class="stacks" id="stacks"></div>
+    <p class="g-source">Measured: open connections and handshakes as the devices count them, and packets sent and dropped from netem’s own counters on each container’s link. Each fleet runs in its own container, each server in another.</p>
+  </figure>
+
+  <section class="point" aria-labelledby="hol-title">
+    <h3 id="hol-title">A lost upload packet holds up everything queued behind it</h3>
+    <p id="hol-p1">On one TCP connection, bytes are handed to the application strictly in the order they were sent. When a packet of a file upload is lost, the poll and pubsub messages that arrived after it wait at the server until the resend shows up. Over QUIC only the stream that lost the packet waits.</p>
+    <p id="hol-p2"></p>
+  </section>
+
+  <figure class="fig" aria-labelledby="dist-title">
+    <figcaption class="g-head">
+      <h4 id="dist-title">How long polls and commands took<span class="measured">Measured</span></h4>
+      <p id="dist-sub">Each line shows what share of the messages took longer than the time on the bottom axis, so the slowest messages are at the lower right. The top row was measured while devices uploaded files, the bottom row while uploads were paused.</p>
+      <div class="db-key" id="dist-key" aria-hidden="true"></div>
+    </figcaption>
+    <div class="dist" id="dist"></div>
+    <details class="tbl">
+      <summary>Show the percentiles as a table</summary>
+      <div class="tbl-scroll"><table id="dist-table"></table></div>
+    </details>
+    <p class="g-source" id="dist-source">Measured by the devices themselves and kept in Prometheus histogram buckets about 12 percent wide, so each percentile is good to within a bucket. A poll is two requests in a row, for the device’s state and then its configuration; a command goes from a device to the server and back to the device, which subscribes to its own topics. Every device starts a poll and a command on the same schedule over every transport, but skips a turn while the last poll is still running, so a slower transport records fewer polls. The dashed lines are not measurements: they are the simple model this page drew before the TCP fleets existed, given netem’s delay and the loss it applied. It counts a round trip for each lost packet and, over one TCP connection, a wait for every earlier upload packet. HTTP/1.1 would follow the QUIC model, since its uploads have their own connection.</p>
+  </figure>
+
+  <section class="point" aria-labelledby="trade-title">
+    <h3 id="trade-title">The tradeoffs, measured</h3>
+    <p>Holding everything on one connection is not all TCP does differently. These numbers come from the same run as the chart above.</p>
+    <ul class="costs" id="trade"></ul>
+  </section>
+
+  <section class="point" aria-labelledby="unc-title">
+    <h4 class="small-head" id="unc-title">What this comparison does not control</h4>
+    <ul class="caveats">
+      <li><b>TCP lives in the kernel, QUIC in the program.</b> Linux’s TCP brings its own loss recovery (SACK, RACK and tail-loss probes, a 200 ms minimum retransmit timer) and the CUBIC congestion controller. quic-go recovers losses in Go and, in version 0.59, runs NewReno. Neither was tuned.</li>
+      <li><b>Docker Desktop runs everything in one Linux VM.</b> All six containers share its kernel and CPUs, and its virtual bridge carries their packets, so the host’s load leaks into every timing.</li>
+      <li><b>netem is not the proxy.</b> Each container drops and delays packets as they leave it, with the same profile in each direction. Rate limits cover the whole container, set to the profile’s per-device bandwidth times the number of devices. The proxy’s duplicates and reordering are left out, and every packet is cut to one MTU before netem sees it, so a loss is one packet over TCP as over QUIC.</li>
+      <li><b>Pubsub over HTTP/2 is not a WebSocket.</b> Go 1.26’s server can accept a WebSocket over HTTP/2 (RFC 8441) behind a GODEBUG setting, but its client cannot open one. The HTTP/2 devices instead hold a long-running request whose body and response flow both ways at once, on the same connection and with the same message framing.</li>
+      <li><b>Go leaves the send queue unbounded.</b> A poll written after an upload waits behind the whole upload in the kernel’s send buffer, not only behind a lost packet. Linux could cap that queue (TCP_NOTSENT_LOWAT), but Go doesn’t set it, and neither does this code.</li>
+      <li><b>A small fleet.</b> A handful of devices per transport, sampled every few seconds, measures the shape of the tail more than its exact size.</li>
+    </ul>
   </section>
 
   <section class="point" aria-labelledby="cost-title">
@@ -245,7 +338,7 @@
 
   <footer class="column">
     <p>How this works: the QUIC fleet runs every device in one process and reports for all of them at once. <code>quixiot_fleet_*</code> counts connections per site, and <code>quixiot_client_*</code> holds what the devices measured. The proxy reports its settings in <code>quixiot_proxy_profile_setting</code> and what it did in its own counters. This page queries Prometheus every 5 seconds.</p>
-    <p>Start the QUIC fleet with <code>make up</code>, and swap its network with <code>make restart PROFILE=satellite</code>, or any of <code>wifi-good</code>, <code>cellular-lte</code>, <code>cellular-3g</code> and <code>flaky</code>. Start the WebSocket fleet with <code>make ws-up</code>, and add <code>WS_CHURN=2s</code> to cut a random connection every two seconds. The page follows within a few seconds.</p>
+    <p>Start the QUIC fleet with <code>make up</code>, and swap its network with <code>make restart PROFILE=satellite</code>, or any of <code>wifi-good</code>, <code>cellular-lte</code>, <code>cellular-3g</code> and <code>flaky</code>. Start the WebSocket fleet with <code>make ws-up</code>, and add <code>WS_CHURN=2s</code> to cut a random connection every two seconds. Start the TCP comparison with <code>make compare PROFILE=flaky COUNT=6</code> (or <code>satellite</code>, or any other profile) and stop it with <code>make compare-down</code>; its numbers come from job <code>quixiot-cmp</code>, counted from the moment its containers started. The page follows within a few seconds.</p>
   </footer>
 </main>
 
@@ -259,7 +352,10 @@ const REDUCED = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 const P = "quixiot_proxy_packets_total";
 const orZero = (m) => `(sum by (direction) (rate(${m}[1m])) or sum by (direction) (rate(${P}[1m])) * 0)`;
-const q = (p, m, by = "") => `histogram_quantile(${p}, sum by (${by ? `${by}, ` : ""}le) (rate(${m}_bucket[1m])))`;
+const q = (p, m, by = "", sel = "") => `histogram_quantile(${p}, sum by (${by ? `${by}, ` : ""}le) (rate(${m}_bucket${sel}[1m])))`;
+// The compare containers (job quixiot-cmp) export the same client and server
+// series, so the host fleet's queries name their own jobs.
+const FL = '{job="quixiot-fleet"}', SV = '{job="quixiot-server"}';
 const QUERIES = {
   // The proxy: its profile and what it measured itself doing.
   profile: "quixiot_proxy_profile_info",
@@ -275,26 +371,26 @@ const QUERIES = {
   sessions: "sum(quixiot_proxy_sessions_active)",
   // The QUIC fleet (cmd/fleet): every device in one process, aggregate metrics.
   comp: 'up{component=~"fleet|proxy|server"}',
-  devices: "sum(quixiot_fleet_devices)",
-  connected: "sum(quixiot_fleet_devices_connected)",
-  sites: "quixiot_fleet_site_connected",
-  rtt50: q(0.5, "quixiot_client_rtt_seconds"),
-  rtt95: q(0.95, "quixiot_client_rtt_seconds"),
-  rec: "sum(increase(quixiot_client_reconnects_total[15m]))",
-  recRate: "sum(rate(quixiot_client_reconnects_total[1m]))",
-  fails: "sum by (role) (increase(quixiot_client_failures_total[1m]))",
-  polls: "sum(rate(quixiot_client_poll_duration_seconds_count[1m]))",
-  pollHist: "sum by (le) (increase(quixiot_client_poll_duration_seconds_bucket[1m]))",
-  poll50: q(0.5, "quixiot_client_poll_duration_seconds"),
-  poll99: q(0.99, "quixiot_client_poll_duration_seconds"),
-  uploads: "sum(rate(quixiot_client_upload_duration_seconds_count[1m]))",
-  upload50: q(0.5, "quixiot_client_upload_duration_seconds"),
-  uploadBps: 'sum(rate(quixiot_server_bytes_total{surface="h3", direction="in"}[1m]))',
-  ps: "sum by (surface, direction, kind) (rate(quixiot_client_pubsub_messages_total[1m]))",
-  psLat: q(0.5, "quixiot_client_publish_latency_seconds", "surface"),
-  psLat95: q(0.95, "quixiot_client_publish_latency_seconds", "surface"),
-  conns: "sum(quixiot_server_connections_active)",
-  subs: "sum(quixiot_server_pubsub_subscribers)",
+  devices: `sum(quixiot_fleet_devices${FL})`,
+  connected: `sum(quixiot_fleet_devices_connected${FL})`,
+  sites: `quixiot_fleet_site_connected${FL}`,
+  rtt50: q(0.5, "quixiot_client_rtt_seconds", "", FL),
+  rtt95: q(0.95, "quixiot_client_rtt_seconds", "", FL),
+  rec: `sum(increase(quixiot_client_reconnects_total${FL}[15m]))`,
+  recRate: `sum(rate(quixiot_client_reconnects_total${FL}[1m]))`,
+  fails: `sum by (role) (increase(quixiot_client_failures_total${FL}[1m]))`,
+  polls: `sum(rate(quixiot_client_poll_duration_seconds_count${FL}[1m]))`,
+  pollHist: `sum by (le) (increase(quixiot_client_poll_duration_seconds_bucket${FL}[1m]))`,
+  poll50: q(0.5, "quixiot_client_poll_duration_seconds", "", FL),
+  poll99: q(0.99, "quixiot_client_poll_duration_seconds", "", FL),
+  uploads: `sum(rate(quixiot_client_upload_duration_seconds_count${FL}[1m]))`,
+  upload50: q(0.5, "quixiot_client_upload_duration_seconds", "", FL),
+  uploadBps: 'sum(rate(quixiot_server_bytes_total{job="quixiot-server", surface="h3", direction="in"}[1m]))',
+  ps: `sum by (surface, direction, kind) (rate(quixiot_client_pubsub_messages_total${FL}[1m]))`,
+  psLat: q(0.5, "quixiot_client_publish_latency_seconds", "surface", FL),
+  psLat95: q(0.95, "quixiot_client_publish_latency_seconds", "surface", FL),
+  conns: `sum(quixiot_server_connections_active${SV})`,
+  subs: `sum(quixiot_server_pubsub_subscribers${SV})`,
   // The WebSocket fleet (cmd/wsserver + cmd/wsfleet): aggregate metrics, no per-device labels.
   wsUp: 'up{component=~"ws-server|ws-fleet"}',
   wsConns: "sum(quixiot_ws_server_connections_active)",
@@ -1273,11 +1369,565 @@ function centerScroller() {
   sc.scrollLeft = (L.proxy.cx / 1140) * sc.scrollWidth - sc.clientWidth / 2;
 }
 
+// ------------------------------------------------------------------ the TCP twin (make compare)
+// Three fleets in Docker, one per transport, behind the same tc netem profile.
+// Everything is read from job="quixiot-cmp". Counters are read as they stand,
+// not as increases: they start with the containers, so they cover exactly the
+// current run (a new profile restarts the containers and the counters).
+const TR = [
+  { key: "quic", name: "QUIC", long: "HTTP/3 over QUIC", color: "#2a6cc0",
+    sub: "One connection per device. Polls, uploads and pubsub each get their own streams inside it." },
+  { key: "h2", name: "HTTP/2", long: "HTTP/2 over TCP", color: "#d9741f",
+    sub: "One TCP connection per device. Polls, uploads and pubsub share one ordered byte stream." },
+  { key: "h1", name: "HTTP/1.1", long: "HTTP/1.1 over TCP", color: "#1a9b7b",
+    sub: "Three TCP connections per device: one for polls, one for uploads, a WebSocket for pubsub." },
+];
+const TRK = Object.fromEntries(TR.map((t) => [t.key, t]));
+const CJ = 'job="quixiot-cmp"';
+const CQ = {
+  up: `up{${CJ}}`,
+  start: `max(process_start_time_seconds{${CJ}, component="cmp-fleet"})`,
+  profile: `quixiot_netem_profile_info{${CJ}}`,
+  netemCfg: `{__name__=~"quixiot_netem_configured_(delay|jitter)_seconds|quixiot_netem_configured_loss_ratio", ${CJ}}`,
+  netemSent: `sum by (transport, direction) (quixiot_netem_sent_packets_total{${CJ}})`,
+  netemDrop: `sum by (transport, direction) (quixiot_netem_dropped_packets_total{${CJ}})`,
+  poll: `sum by (transport, uploads, le) (quixiot_client_poll_duration_seconds_bucket{${CJ}})`,
+  cmd: `sum by (transport, uploads, le) (quixiot_client_publish_latency_seconds_bucket{${CJ}, kind="commands"})`,
+  tel: `sum by (transport, uploads, le) (quixiot_client_publish_latency_seconds_bucket{${CJ}, kind="telemetry"})`,
+  msgs: `sum by (transport, direction, kind) (quixiot_client_pubsub_messages_total{${CJ}})`,
+  upBytes: `sum by (transport) (quixiot_client_upload_bytes_total{${CJ}})`,
+  upSum: `sum by (transport) (quixiot_client_upload_duration_seconds_sum{${CJ}})`,
+  upCount: `sum by (transport) (quixiot_client_upload_duration_seconds_count{${CJ}})`,
+  up50: `histogram_quantile(0.5, sum by (transport, le) (quixiot_client_upload_duration_seconds_bucket{${CJ}}))`,
+  conns: `sum by (transport, conn) (quixiot_client_connections{${CJ}})`,
+  hs: `sum by (transport) (quixiot_client_handshake_duration_seconds_count{${CJ}})`,
+  hs50: `histogram_quantile(0.5, sum by (transport, le) (quixiot_client_handshake_duration_seconds_bucket{${CJ}}))`,
+  rec: `sum by (transport) (quixiot_client_reconnects_total{${CJ}})`,
+  fails: `sum by (transport) (quixiot_client_failures_total{${CJ}})`,
+  rtt50: `histogram_quantile(0.5, sum by (transport, le) (quixiot_client_rtt_seconds_bucket{${CJ}}))`,
+  tcpRe: `sum by (transport) (quixiot_client_tcp_retransmits_total{${CJ}})`,
+  tcpSegs: `sum by (transport) (quixiot_client_tcp_segments_out_total{${CJ}})`,
+  srvRe: `sum by (mode) (quixiot_server_tcp_retransmits_total{${CJ}})`,
+  srvSegs: `sum by (mode) (quixiot_server_tcp_segments_out_total{${CJ}})`,
+  quicLost: `sum by (transport) (quixiot_client_quic_packets_lost_total{${CJ}})`,
+  quicSent: `sum by (transport) (quixiot_client_quic_packets_sent_total{${CJ}})`,
+  notsent: `sum by (transport, conn) (quixiot_client_tcp_notsent_bytes_sum{${CJ}}) / sum by (transport, conn) (quixiot_client_tcp_notsent_bytes_count{${CJ}})`,
+  devices: `sum by (mode) (quixiot_fleet_devices{${CJ}})`,
+  connected: `sum by (mode) (quixiot_fleet_devices_connected{${CJ}})`,
+  uploadsNow: `max(quixiot_fleet_uploads_enabled{${CJ}})`,
+};
+
+const by = (rows, ...labels) => {
+  const out = {};
+  for (const r of rows) out[labels.map((l) => r.m[l]).join(":")] = fin(r.v);
+  return out;
+};
+const bucketsOf = (rows) => {
+  const out = {};
+  for (const r of rows) {
+    const key = `${r.m.transport}:${r.m.uploads}`;
+    (out[key] ??= []).push({ le: r.m.le === "+Inf" ? Infinity : +r.m.le, c: fin(r.v) ?? 0 });
+  }
+  for (const k in out) out[k].sort((a, b) => a.le - b.le);
+  return out;
+};
+
+async function loadCmp() {
+  const keys = Object.keys(CQ);
+  const results = await Promise.all(keys.map((k) => query(CQ[k])));
+  const r = Object.fromEntries(keys.map((k, i) => [k, results[i]]));
+  const on = r.up.some((row) => row.v === 1);
+  if (!on) return { on: false };
+  const cfg = {};
+  for (const row of r.netemCfg) {
+    const t = row.m.transport, dir = row.m.direction;
+    const name = row.m.__name__.replace("quixiot_netem_configured_", "").replace(/_(seconds|ratio)$/, "");
+    ((cfg[t] ??= {})[dir] ??= {})[name] = row.v;
+  }
+  const sent = by(r.netemSent, "transport", "direction"), drop = by(r.netemDrop, "transport", "direction");
+  const netem = {};
+  for (const t of TR) {
+    netem[t.key] = {};
+    for (const dir of ["to_server", "to_client"]) {
+      const s = sent[`${t.key}:${dir}`], d = drop[`${t.key}:${dir}`];
+      netem[t.key][dir] = { sent: s, dropped: d, loss: s != null && d != null && s + d > 0 ? d / (s + d) : null };
+    }
+  }
+  const conns = {};
+  for (const row of r.conns) (conns[row.m.transport] ??= {})[row.m.conn] = fin(row.v) ?? 0;
+  const start = num(r.start);
+  return {
+    on: true,
+    profile: r.profile[0]?.m.profile ?? null,
+    elapsed: start ? Date.now() / 1000 - start : null,
+    cfg, netem, conns,
+    hist: { poll: bucketsOf(r.poll), cmd: bucketsOf(r.cmd), tel: bucketsOf(r.tel) },
+    msgs: by(r.msgs, "transport", "kind", "direction"),
+    upload: Object.fromEntries(TR.map(({ key }) => [key, {
+      bytes: byLabel(r.upBytes, "transport")[key], sum: byLabel(r.upSum, "transport")[key],
+      count: byLabel(r.upCount, "transport")[key], p50: byLabel(r.up50, "transport")[key],
+    }])),
+    hs: byLabel(r.hs, "transport"), hs50: byLabel(r.hs50, "transport"),
+    rec: byLabel(r.rec, "transport"), fails: byLabel(r.fails, "transport"),
+    rtt50: byLabel(r.rtt50, "transport"),
+    tcpRe: byLabel(r.tcpRe, "transport"), tcpSegs: byLabel(r.tcpSegs, "transport"),
+    srvRe: byLabel(r.srvRe, "mode"), srvSegs: byLabel(r.srvSegs, "mode"),
+    quicLost: byLabel(r.quicLost, "transport"), quicSent: byLabel(r.quicSent, "transport"),
+    notsent: by(r.notsent, "transport", "conn"),
+    devices: byLabel(r.devices, "mode"), connected: byLabel(r.connected, "mode"),
+    uploadsNow: num(r.uploadsNow),
+  };
+}
+
+// --- distributions from cumulative histogram buckets
+function distOf(rows) {
+  if (!rows || !rows.length) return null;
+  const total = rows[rows.length - 1].c;
+  return total > 0 ? { total, rows } : null;
+}
+// Linear inside the bucket, as Prometheus' histogram_quantile does.
+function quantileOf(d, q) {
+  if (!d) return null;
+  const rank = q * d.total;
+  let lo = 0, prev = 0;
+  for (const { le, c } of d.rows) {
+    if (c >= rank) {
+      if (!isFinite(le)) return lo;
+      return c > prev ? lo + (le - lo) * ((rank - prev) / (c - prev)) : le;
+    }
+    lo = le; prev = c;
+  }
+  return null;
+}
+// Share slower than x, read off the buckets (linear between bucket edges).
+function slowerThan(d, x) {
+  if (!d) return null;
+  let lo = 0, prev = 0;
+  for (const { le, c } of d.rows) {
+    if (!isFinite(le)) return 1 - prev / d.total;
+    if (x <= le) return 1 - (prev + (c - prev) * Math.max(0, (x - lo) / (le - lo))) / d.total;
+    lo = le; prev = c;
+  }
+  return 0;
+}
+
+// --- the model this page drew before anything was measured (b662979), fed
+// the same loss and delay. Every leg takes the one-way delay and, if lost, a
+// round trip more per try. Over one TCP connection a message going to the
+// server also waits for every upload packet sent before it (a steady stream
+// at the measured upload rate). Over QUIC, and over HTTP/1.1's separate
+// connections, it doesn't.
+function modelSamples({ D, J, pUp, pDown, uploadPps }, legs, shared, seed) {
+  const rnd = d3.randomLcg(seed);
+  const rtt = 2 * D;
+  const leg = (t, p) => {
+    let a = t + D + (2 * rnd() - 1) * J;
+    if (rnd() < p) { let k = 0; do { a += rtt; k++; } while (k < 8 && rnd() < p); }
+    return a;
+  };
+  const T = uploadPps > 0 ? Math.min(4000, Math.max(300, 30000 / uploadPps)) : 300;
+  const sent = [], high = [];
+  if (shared && uploadPps > 0) {
+    let m = 0;
+    for (let t = 0; ;) {
+      t += -Math.log(1 - rnd()) / uploadPps;
+      if (t > T) break;
+      m = Math.max(m, leg(t, pUp));
+      sent.push(t); high.push(m);
+    }
+  }
+  const out = new Float64Array(20000);
+  for (let k = 0; k < out.length; k++) {
+    const t0 = T * (0.05 + 0.9 * rnd());
+    let t = t0;
+    for (let l = 0; l < legs; l++) {
+      let up = leg(t, pUp);
+      if (shared && sent.length) { const i = d3.bisectRight(sent, t) - 1; if (i >= 0) up = Math.max(up, high[i]); }
+      t = leg(up, pDown);
+    }
+    out[k] = t - t0;
+  }
+  return out.sort();
+}
+const modelSlower = (samples, x) => 1 - d3.bisectRight(samples, x) / samples.length;
+
+let modelKey = null, modelCache = null;
+function models(c) {
+  const qc = c.cfg.quic?.to_server, hc = c.cfg.h2?.to_server;
+  if (!qc || !hc) return null;
+  const up = c.upload.h2, dev = c.devices.h2;
+  // Packets per second per device while uploads run: about half of the run.
+  const uploadPps = up.bytes && c.elapsed && dev ? up.bytes / 1448 / dev / (c.elapsed / 2) : 0;
+  const prm = (t) => ({
+    D: c.cfg[t].to_server.delay ?? 0, J: c.cfg[t].to_server.jitter ?? 0,
+    pUp: c.netem[t].to_server.loss ?? c.cfg[t].to_server.loss ?? 0,
+    pDown: c.netem[t].to_client.loss ?? c.cfg[t].to_client?.loss ?? 0,
+  });
+  const key = JSON.stringify([prm("h2"), prm("quic"), Math.round(uploadPps * 10)].map((v) => typeof v === "object" ? Object.values(v).map((x) => x.toFixed(3)) : v));
+  if (key === modelKey) return modelCache;
+  modelKey = key;
+  const m = {};
+  for (const [w, legs] of [["poll", 2], ["cmd", 1]]) {
+    m[w] = {
+      on: { h2: modelSamples({ ...prm("h2"), uploadPps }, legs, true, 0.11), quic: modelSamples({ ...prm("quic"), uploadPps }, legs, false, 0.12) },
+      off: { h2: modelSamples({ ...prm("h2"), uploadPps: 0 }, legs, true, 0.13), quic: modelSamples({ ...prm("quic"), uploadPps: 0 }, legs, false, 0.14) },
+    };
+  }
+  modelCache = m;
+  return m;
+}
+
+// --- figures
+const PANELS = [
+  { w: "poll", phase: "on", title: "State polls", row: "While uploads run" },
+  { w: "cmd", phase: "on", title: "Commands over pubsub", row: "While uploads run" },
+  { w: "poll", phase: "off", title: "State polls", row: "While uploads are paused" },
+  { w: "cmd", phase: "off", title: "Commands over pubsub", row: "While uploads are paused" },
+];
+const NOUN = { poll: "polls", cmd: "commands" };
+const LEVELS = [[0.5, "half"], [0.1, "1 in 10"], [0.01, "1 in 100"], [0.001, "1 in 1,000"]];
+const YMIN = 0.0007;
+
+d3.select("#dist-key").html(null).call((k) => {
+  for (const t of TR) k.append("span").html(`<svg width="22" height="12"><line x1="1" x2="21" y1="6" y2="6" stroke="${t.color}" stroke-width="2"/></svg>${t.long}`);
+  k.append("span").html('<svg width="22" height="12"><line x1="1" x2="21" y1="6" y2="6" stroke="#6f6f6f" stroke-width="1.3" stroke-dasharray="4 3"/></svg>Dashed: the model, not measured, for HTTP/2 and QUIC');
+});
+const distRoot = d3.select("#dist");
+const panelSel = distRoot.selectAll("div.dist-panel").data(PANELS).join((enter) => {
+  const p = enter.append("div").attr("class", "dist-panel");
+  p.append("p").attr("class", "dp-row").text((d) => d.row);
+  p.append("h5").text((d) => d.title);
+  p.append("svg").attr("role", "img").attr("aria-label", (d) => `${d.title}, ${d.row.toLowerCase()}: share slower than each time, by transport`);
+  p.append("p").attr("class", "dp-foot");
+  p.append("div").attr("class", "tip").attr("hidden", true);
+  return p;
+});
+
+function distDomain(c) {
+  let lo = Infinity, hi = 0;
+  for (const w of ["poll", "cmd"]) for (const k in c.hist[w]) {
+    const d = distOf(c.hist[w][k]);
+    if (!d || d.total < 20) continue;
+    lo = Math.min(lo, quantileOf(d, 0.01) ?? Infinity);
+    hi = Math.max(hi, quantileOf(d, 0.999) ?? 0);
+  }
+  if (!isFinite(lo) || !hi) return [0.05, 10];
+  const a = Math.pow(10, Math.floor(Math.log10(lo * 0.8) * 2) / 2);
+  const b = Math.pow(10, Math.ceil(Math.log10(hi * 1.15) * 2) / 2);
+  return [Math.max(0.005, a), Math.min(300, Math.max(b, a * 30))];
+}
+
+function renderDist(c, mdl) {
+  const [x0, x1] = distDomain(c);
+  panelSel.each(function (pd) {
+    const holder = d3.select(this);
+    const svgEl = holder.select("svg");
+    const width = Math.max(260, this.clientWidth || 360);
+    const m = { l: 62, r: 10, t: 8, b: 26 };
+    const h = Math.round(Math.min(250, Math.max(190, width * 0.62)));
+    svgEl.attr("viewBox", `0 0 ${width} ${h}`).attr("height", h);
+    svgEl.selectAll("*").remove();
+    const x = d3.scaleLog().domain([x0, x1]).range([m.l, width - m.r]);
+    const y = d3.scaleLog().domain([1, YMIN]).range([m.t, h - m.b]);
+    const clipId = `clip-${pd.w}-${pd.phase}`;
+    svgEl.append("clipPath").attr("id", clipId).append("rect").attr("x", m.l).attr("y", m.t - 2).attr("width", width - m.l - m.r).attr("height", h - m.t - m.b + 2);
+
+    // grid: the percentiles as horizontal lines, the time axis as 1-2-5 ticks
+    const ticks = [];
+    for (let e = Math.floor(Math.log10(x0)); e <= Math.ceil(Math.log10(x1)); e++) for (const f of [1, 2, 5]) {
+      const v = f * Math.pow(10, e);
+      if (v >= x0 * 0.999 && v <= x1 * 1.001) ticks.push(v);
+    }
+    const every = ticks.length > 7 && width < 420 ? 2 : 1;
+    svgEl.append("g").selectAll("line").data(ticks).join("line")
+      .attr("x1", (v) => x(v)).attr("x2", (v) => x(v)).attr("y1", m.t).attr("y2", h - m.b).attr("stroke", "#f0f0f0");
+    svgEl.append("g").selectAll("text").data(ticks.filter((_, i) => i % every === 0)).join("text")
+      .attr("x", (v) => x(v)).attr("y", h - m.b + 15).attr("text-anchor", "middle").attr("font-size", 11).attr("class", "muted")
+      .text((v) => (v >= 1 ? `${v} s` : `${Math.round(v * 1000)} ms`));
+    for (const [lv, label] of LEVELS) {
+      svgEl.append("line").attr("x1", m.l).attr("x2", width - m.r).attr("y1", y(lv)).attr("y2", y(lv))
+        .attr("stroke", lv === 0.01 ? "#bdbdbd" : "#e4e4e4");
+      svgEl.append("text").attr("x", m.l - 6).attr("y", y(lv)).attr("dy", "0.35em").attr("text-anchor", "end")
+        .attr("font-size", 11).attr("class", "muted").text(label);
+    }
+    svgEl.append("line").attr("x1", m.l).attr("x2", width - m.r).attr("y1", h - m.b).attr("y2", h - m.b).attr("stroke", "#121212");
+
+    const plot = svgEl.append("g").attr("clip-path", `url(#${clipId})`);
+    const line = d3.line().x((p) => x(p[0])).y((p) => y(Math.max(p[1], YMIN * 0.5)));
+    // model: dashed, thin, under the measured lines
+    const series = TR.map((t) => ({ t, d: distOf(c.hist[pd.w][`${t.key}:${pd.phase}`]) }));
+    const md = series.some((x) => x.d) ? mdl?.[pd.w]?.[pd.phase] : null;
+    const grid = d3.range(0, 161).map((i) => x0 * Math.pow(x1 / x0, i / 160));
+    if (md) for (const [tk, samples] of [["h2", md.h2], ["quic", md.quic]]) {
+      const pts = [];
+      for (const v of grid) { const s = modelSlower(samples, v); pts.push([v, s]); if (s < YMIN) break; }
+      plot.append("path").attr("d", line(pts)).attr("fill", "none").attr("stroke", TRK[tk].color)
+        .attr("stroke-width", 1.5).attr("stroke-dasharray", "4 3");
+    }
+    for (const { t, d } of series) {
+      if (!d) continue;
+      // Stop at the slowest bucket with anything in it: below one message
+      // in the whole sample, the line would only fall off a cliff.
+      const pts = [[x0, slowerThan(d, x0)]];
+      for (const { le, c: cnt } of d.rows) {
+        if (!isFinite(le) || le <= x0) continue;
+        const s = 1 - cnt / d.total;
+        if (s <= 0) { pts.push([le, 0.5 / d.total]); break; }
+        pts.push([le, s]);
+        if (s < YMIN || le >= x1) break;
+      }
+      plot.append("path").attr("d", line(pts)).attr("fill", "none").attr("stroke", t.color)
+        .attr("stroke-width", 2).attr("stroke-linejoin", "round");
+    }
+    // percentile marks, ringed in the surface color where lines cross
+    for (const { t, d } of series) {
+      if (!d) continue;
+      for (const [lv] of LEVELS.slice(0, 3)) {
+        if (d.total < 1 / lv) continue;
+        const v = quantileOf(d, 1 - lv);
+        if (v == null || v < x0 || v > x1) continue;
+        svgEl.append("circle").attr("cx", x(v)).attr("cy", y(lv)).attr("r", 4).attr("fill", t.color)
+          .attr("stroke", "#fff").attr("stroke-width", 2);
+      }
+    }
+
+    // foot: the slowest 1 in 100, written out, and the sample sizes
+    const foot = holder.select(".dp-foot").html(null);
+    const have = series.filter((s) => s.d);
+    if (!have.length) foot.text("No measurements in this phase yet.");
+    else {
+      foot.append("span").attr("class", "muted").text("Slowest 1 in 100: ");
+      for (const { t, d } of have) {
+        const v = d.total >= 100 ? quantileOf(d, 0.99) : null;
+        foot.append("span").html(`<i style="background:${t.color}"></i>${t.name} ${v == null ? "–" : dur(v)}`);
+      }
+      foot.append("br");
+      foot.append("span").attr("class", "muted").text(`From ${have.map((s) => count(s.d.total)).join(", ")} ${NOUN[pd.w]}.`);
+    }
+
+    // hover: the share of each transport's messages slower than the time under the pointer
+    const tip = holder.select(".tip");
+    const rule = svgEl.append("line").attr("y1", m.t).attr("y2", h - m.b).attr("stroke", "#121212").attr("stroke-width", 1).attr("display", "none");
+    svgEl.append("rect").attr("x", m.l).attr("y", m.t).attr("width", width - m.l - m.r).attr("height", h - m.t - m.b)
+      .attr("fill", "transparent")
+      .on("pointermove", (ev) => {
+        const [px] = d3.pointer(ev);
+        const v = x.invert(px);
+        rule.attr("x1", px).attr("x2", px).attr("display", null);
+        const rows = have.map(({ t, d }) => `<i class="key-chip" style="background:${t.color}"></i>${t.name} <b>${pctObs(slowerThan(d, v))}</b>`);
+        tip.attr("hidden", null).html(`Slower than <b>${dur(v)}</b><br>${rows.join("<br>")}`);
+        const tw = tip.node().offsetWidth;
+        tip.style("left", `${Math.min(Math.max(0, px + 12), this.clientWidth - tw)}px`).style("top", `${m.t + 26}px`);
+      })
+      .on("pointerleave", () => { rule.attr("display", "none"); tip.attr("hidden", true); });
+  });
+}
+
+function renderDistTable(c) {
+  const t = d3.select("#dist-table").html(null);
+  const head = t.append("thead");
+  head.append("tr").html('<th></th><th></th><th colspan="3">State polls</th><th colspan="3">Commands</th><th colspan="2">Measured</th>');
+  head.append("tr").html("<th>Transport</th><th>Uploads</th><th>p50</th><th>p90</th><th>p99</th><th>p50</th><th>p90</th><th>p99</th><th>polls</th><th>commands</th>");
+  const body = t.append("tbody");
+  for (const phase of ["on", "off"]) for (const tr of TR) {
+    const p = distOf(c.hist.poll[`${tr.key}:${phase}`]), k = distOf(c.hist.cmd[`${tr.key}:${phase}`]);
+    const qs = (d) => [0.5, 0.9, 0.99].map((q) => `<td>${d && d.total >= 1 / (1 - q) ? dur(quantileOf(d, q)) : "–"}</td>`).join("");
+    body.append("tr").html(`<td>${tr.long}</td><td>${phase === "on" ? "running" : "paused"}</td>${qs(p)}${qs(k)}<td>${p ? count(p.total) : "–"}</td><td>${k ? count(k.total) : "–"}</td>`);
+  }
+}
+
+// --- the stacks: who holds which connections
+const stackRoot = d3.select("#stacks");
+const stackSel = stackRoot.selectAll("div.stack").data(TR).join((enter) => {
+  const s = enter.append("div").attr("class", "stack");
+  s.append("h5").html((t) => `<i style="background:${t.color}"></i>${t.long}`);
+  s.append("p").attr("class", "st-sub").text((t) => t.sub);
+  s.append("svg").attr("role", "img").attr("aria-label", (t) => `${t.long}: the connections each device holds`);
+  s.append("dl");
+  return s;
+});
+
+function renderStacks(c) {
+  stackSel.each(function (t) {
+    const holder = d3.select(this);
+    const el = holder.select("svg");
+    const width = Math.max(200, this.clientWidth || 240);
+    const devices = c.devices[t.key] ?? 0;
+    const shown = Math.min(devices, 6);
+    const rowH = width < 400 ? 18 : 22, top = 16, h = top + Math.max(shown, 1) * rowH + 6;
+    el.attr("viewBox", `0 0 ${width} ${h}`).attr("height", h);
+    el.selectAll("*").remove();
+    const xd = 10, xs = width - 34;
+    el.append("text").attr("x", 0).attr("y", 10).attr("font-size", 10.5).attr("class", "muted").text("Devices");
+    el.append("text").attr("x", width).attr("y", 10).attr("text-anchor", "end").attr("font-size", 10.5).attr("class", "muted").text("Server");
+    el.append("rect").attr("x", xs + 8).attr("y", top).attr("width", 18).attr("height", h - top - 6).attr("fill", "#121212");
+    // pipes: [offset, lanes]; a lane is one ordered sequence of bytes
+    const pipes = t.key === "h1" ? [[-6, [0]], [0, [0]], [6, [0]]] : t.key === "h2" ? [[0, [0]]] : [[0, [-2.6, 0, 2.6]]];
+    for (let i = 0; i < shown; i++) {
+      const yy = top + rowH * i + rowH / 2;
+      el.append("rect").attr("x", 0).attr("y", yy - 4).attr("width", 8).attr("height", 8).attr("fill", "#121212");
+      for (const [off, lanes] of pipes) {
+        el.append("line").attr("x1", xd + 4).attr("x2", xs + 8).attr("y1", yy + off).attr("y2", yy + off)
+          .attr("stroke", "#e2e2e2").attr("stroke-width", lanes.length > 1 ? 9.5 : 4.5).attr("stroke-linecap", "round");
+        for (const lo of lanes) {
+          el.append("line").attr("x1", xd + 4).attr("x2", xs + 8).attr("y1", yy + off + lo).attr("y2", yy + off + lo)
+            .attr("stroke", t.color).attr("stroke-width", 1.3);
+        }
+      }
+    }
+    if (devices > shown) el.append("text").attr("x", 12).attr("y", h - 2).attr("font-size", 10).attr("class", "muted").text(`+ ${devices - shown} more`);
+
+    const conns = d3.sum(Object.values(c.conns[t.key] ?? {}));
+    const n = c.netem[t.key];
+    const tcp = t.key !== "quic";
+    const resent = tcp
+      ? (c.tcpSegs[t.key] ? c.tcpRe[t.key] / c.tcpSegs[t.key] : null)
+      : (c.quicSent[t.key] ? c.quicLost[t.key] / c.quicSent[t.key] : null);
+    const rows = [
+      ["Connections open", conns != null ? count(conns) : "–"],
+      ["Handshakes so far", c.hs[t.key] != null ? count(c.hs[t.key]) : "–"],
+      ["Dropped toward server", pctObs(n.to_server.loss)],
+      ["Dropped toward devices", pctObs(n.to_client.loss)],
+      [tcp ? "Segments resent, of all sent" : "Packets declared lost, of all sent", pctObs(resent)],
+      ["Median round trip", c.rtt50[t.key] != null ? ms(c.rtt50[t.key]) : "–"],
+    ];
+    holder.select("dl").html(null).selectAll("div").data(rows).join("div")
+      .html(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`);
+  });
+}
+
+// --- words
+const bytes = (b) => b == null ? "–" : b >= 1e6 ? `${(b / 1e6).toFixed(1)} MB` : b >= 1e3 ? `${Math.round(b / 1e3)} kB` : `${Math.round(b)} bytes`;
+
+const ratio = (a, b) => (a != null && b ? a / b : null);
+const times = (v) => (v == null ? "–" : v >= 10 ? `${Math.round(v)} times` : `${v.toFixed(1).replace(/\.0$/, "")} times`);
+
+function writeCmp(c) {
+  const q = (w, t, ph, p) => { const d = distOf(c.hist[w][`${t}:${ph}`]); return d && d.total >= 1 / (1 - p) ? quantileOf(d, p) : null; };
+  const prof = c.profile ?? "an unnamed";
+  const devs = c.devices.quic ?? c.devices.h2 ?? 0;
+  const losses = TR.flatMap((t) => [c.netem[t.key].to_server.loss, c.netem[t.key].to_client.loss]).filter((v) => v != null);
+  const lossText = !losses.length ? "the same share of packets for each"
+    : d3.max(losses) - d3.min(losses) < 0.0005 ? `${pctObs(losses[0])} of packets in each direction for each`
+    : `between ${pctObs(d3.min(losses))} and ${pctObs(d3.max(losses))} of packets in each direction for each`;
+  const mins = c.elapsed ? Math.round(c.elapsed / 60) : null;
+  d3.select("#vs-summary").text(
+    `Everything above runs over QUIC. Here three more fleets of ${count(devs)} devices run side by side in Docker, doing the same work on the same schedule: over QUIC, over HTTP/2 and over HTTP/1.1 on TCP. ` +
+    `Linux’s netem drops and delays every packet by the ${prof} profile, and so far it has dropped ${lossText} transport. ` +
+    `Everything in this section was measured${mins != null ? ` over the last ${mins} minute${mins === 1 ? "" : "s"}` : ""}.`);
+
+  const h2on = q("poll", "h2", "on", 0.99), qon = q("poll", "quic", "on", 0.99), h1on = q("poll", "h1", "on", 0.99);
+  const h2off = q("poll", "h2", "off", 0.99), qoff = q("poll", "quic", "off", 0.99), h1off = q("poll", "h1", "off", 0.99);
+  const c2on = q("cmd", "h2", "on", 0.99), cqon = q("cmd", "quic", "on", 0.99);
+  const c2off = q("cmd", "h2", "off", 0.99), cqoff = q("cmd", "quic", "off", 0.99);
+  const near = (a, b, tol) => a != null && b != null && Math.abs(a / b - 1) < tol;
+  let p2;
+  if (h2on == null || qon == null) {
+    p2 = "The fleets need a few minutes of each phase, with uploads running and then paused, before the slowest polls can be told apart. This paragraph fills in when they can.";
+  } else if (h2on < qon * 1.3) {
+    // No gap to explain: say so, with the numbers, rather than tell the
+    // head-of-line story over data that doesn't show it.
+    const loss = losses.length ? d3.mean(losses) : null;
+    p2 = `On the ${prof} profile the effect barely shows. While uploads ran, the slowest 1 in 100 state polls took ${dur(h2on)} over HTTP/2, ${dur(qon)} over QUIC${h1on != null ? ` and ${dur(h1on)} over HTTP/1.1` : ""}${c2on != null && cqon != null ? `; commands ${dur(c2on)} and ${dur(cqon)}` : ""}. `;
+    p2 += `${loss != null ? `With ${pctObs(loss)} of packets lost, few` : "Few"} polls have a lost upload packet in front of them${c.rtt50.quic != null ? `, and round trips of ${dur(c.rtt50.quic)} make up most of every poll` : ""}. `;
+    if (h2off != null && qoff != null) p2 += `With uploads paused, polls took ${dur(h2off)} over HTTP/2 and ${dur(qoff)} over QUIC${c2off != null && cqoff != null ? `, commands ${dur(c2off)} and ${dur(cqoff)}` : ""}. `;
+    const mp = modelCache?.poll?.on?.h2;
+    if (mp) p2 += `The model, the dashed lines, put HTTP/2’s slowest 1 in 100 polls at ${dur(mp[Math.floor(mp.length * 0.99)])}.`;
+  } else {
+    p2 = `While uploads ran, the slowest 1 in 100 state polls took ${dur(h2on)} over one HTTP/2 connection and ${dur(qon)} over QUIC, ${times(ratio(h2on, qon))} as long. `;
+    if (c2on != null && cqon != null) p2 += c2on >= cqon * 1.3
+      ? `Commands, which ride the same connection, show it too: ${dur(c2on)} against ${dur(cqon)}. `
+      : `Commands, which ride the same connection, took ${dur(c2on)} against ${dur(cqon)}. `;
+    if (h1on != null) p2 += `HTTP/1.1, which keeps uploads on a connection of their own, took ${dur(h1on)}. `;
+    if (h2off != null && qoff != null) {
+      const closes = h2off < h2on * 0.8;
+      if (!closes) {
+        p2 += `With uploads paused, HTTP/2’s slowest polls took ${dur(h2off)}, about as long as with them running, so the uploads are not what holds them up on this network. `;
+      } else {
+        p2 += `With uploads paused, HTTP/2’s slowest polls fell to ${dur(h2off)}${h1off != null ? `, HTTP/1.1’s took ${dur(h1off)}` : ""} and QUIC’s ${dur(qoff)}. `;
+        if (near(h1on, h1off, 0.3) && near(qon, qoff, 0.3)) p2 += "Pausing uploads barely moved HTTP/1.1 or QUIC: only the transport that shares its connection with the uploads changed. ";
+        if (h2off <= qoff * 1.3) p2 += "The gap to QUIC is all but gone. ";
+        else if (near(h2off, h1off, 0.3)) p2 += "HTTP/2 now keeps pace with HTTP/1.1, so the share of its wait that came from queuing behind uploads is gone. What is left against QUIC, HTTP/1.1 pays too: the time Linux’s TCP takes to recover a lost packet, longer than quic-go’s on this network. ";
+        else if (h1off != null && h2off > h1off * 1.3) p2 += "HTTP/2 is still slower than HTTP/1.1, so some of the wait still comes from sharing one connection: a lost telemetry or command packet holds up whatever comes after it. ";
+      }
+      if (c2off != null && cqoff != null) p2 += `Paused, commands took ${dur(c2off)} over HTTP/2 and ${dur(cqoff)} over QUIC. `;
+    } else {
+      p2 += "The paused phase hasn’t produced enough polls yet to show what happens without uploads. ";
+    }
+    const mp = modelCache?.poll?.on?.h2;
+    if (mp) p2 += `The model this page drew before anything was measured, which counts only the wait for lost packets, put HTTP/2’s slowest 1 in 100 polls at ${dur(mp[Math.floor(mp.length * 0.99)])}: the dashed lines in the chart.`;
+  }
+  d3.select("#hol-p2").text(p2);
+
+  const ns = c.notsent["h2:shared"];
+  let p1 = "On one TCP connection, bytes are handed to the application strictly in the order they were sent. When a packet of a file upload is lost, the polls and pubsub messages that arrived after it wait at the server until the resend shows up. Over QUIC only the stream that lost the packet waits.";
+  if (ns != null && ns > 1000) p1 += ` Loss also shrinks TCP’s sending window, so upload bytes pile up in the device’s send queue, and a poll written behind them leaves only after them. Averaged over the run, paused uploads included, ${bytes(ns)} sat in each HTTP/2 device’s queue waiting to be sent.`;
+  d3.select("#hol-p1").text(p1);
+  d3.select("#dist-title").html(null).text(`How long polls and commands took on the ${prof} profile`).append("span").attr("class", "measured").text("Measured");
+}
+
+function writeTrade(c) {
+  const list = d3.select("#trade").html(null);
+  const item = (head, body) => { const li = list.append("li"); li.append("b").text(head); li.append("span").text(body); };
+  const msg = (t, kind, dir) => c.msgs[`${t}:${kind}:${dir}`];
+  const got = (t, kind) => ratio(msg(t, kind, "in"), msg(t, kind, "out"));
+  const telQ = got("quic", "telemetry"), tel2 = got("h2", "telemetry"), tel1 = got("h1", "telemetry");
+  const tq99 = (() => { const d = distOf(c.hist.tel["quic:on"]); return d && d.total >= 100 ? quantileOf(d, 0.99) : null; })();
+  const t299 = (() => { const d = distOf(c.hist.tel["h2:on"]); return d && d.total >= 100 ? quantileOf(d, 0.99) : null; })();
+  const tcpIntact = !(c.rec.h2 || c.rec.h1 || c.fails.h2 || c.fails.h1);
+  const nq = c.netem.quic, both = nq.to_server.loss != null && nq.to_client.loss != null ? 1 - (1 - nq.to_server.loss) * (1 - nq.to_client.loss) : null;
+  if (telQ != null && tel2 != null) {
+    item("Over TCP, every pubsub message arrives, late or not.",
+      `QUIC sends telemetry as datagrams, which nothing resends: ${pctObs(1 - telQ)} of them hadn’t come back to the device${both != null ? `, close to the ${pctObs(both)} that two chances of loss, up and down, predict` : ""}. ` +
+      `Over HTTP/2 ${pctObs(Math.min(1, tel2))} had come back${tel1 != null ? ` and over HTTP/1.1 ${pctObs(Math.min(1, tel1))}` : ""}${tcpIntact ? "; the rest were still on their way, since no TCP connection broke" : ""}. ` +
+      (tq99 != null && t299 != null ? `The price is time: while uploads ran, the slowest 1 in 100 telemetry messages took ${dur(t299)} over HTTP/2 and ${dur(tq99)} over QUIC, counting only those that arrived.` : "The price is time, as the commands above show."));
+  }
+  const conns = (t) => d3.sum(Object.values(c.conns[t] ?? {}));
+  if (c.hs.h1 != null && c.hs.h2 != null) {
+    item("HTTP/1.1 dodges the line by holding more connections.",
+      `Its devices hold ${count(conns("h1"))} TCP connections where HTTP/2’s hold ${count(conns("h2"))}${conns("h1") != null && conns("h1") < 3 * (c.devices.h1 ?? 0) ? " (an upload connection closes after 45 s without uploads, and needs a new handshake when they resume)" : ""}, and have done ${count(c.hs.h1)} TLS handshakes to HTTP/2’s ${count(c.hs.h2)} and QUIC’s ${count(c.hs.quic ?? 0)}. ` +
+      `Setting up a connection took ${dur(c.hs50.h1)} at the median over TCP${c.hs50.quic != null ? ` and ${dur(c.hs50.quic)} over QUIC` : ""}: TCP and TLS 1.3 take two round trips where QUIC takes one, and Linux waits a full second before it resends a lost SYN. Each extra connection is another socket and another set of keepalives for the device and the server.`);
+  }
+  const gp = (t) => ratio(c.upload[t].bytes, c.upload[t].sum);
+  if (c.upload.quic.count && c.upload.h2.count) {
+    item("Uploads run on different congestion control.",
+      `A ${bytes(c.upload.quic.bytes / c.upload.quic.count)} upload took ${dur(c.upload.quic.p50)} at the median over QUIC, ${dur(c.upload.h2.p50)} over HTTP/2 and ${dur(c.upload.h1.p50)} over HTTP/1.1, an average of ${rate(gp("quic"))}, ${rate(gp("h2"))} and ${rate(gp("h1"))} while running. ` +
+      "Linux’s TCP uses CUBIC; quic-go uses NewReno and recovers losses on its own timers. Some of the difference is the transport, some is those two implementations.");
+  }
+  const re = (t) => ratio(c.tcpRe[t], c.tcpSegs[t]), sre = (t) => ratio(c.srvRe[t], c.srvSegs[t]);
+  if (re("h2") != null && c.quicSent.quic) {
+    item("What each side resent.",
+      `The devices resent ${pctObs(re("h2"))} of the TCP segments they sent over HTTP/2 and ${pctObs(re("h1"))} over HTTP/1.1, and the servers ${pctObs(sre("h2"))} and ${pctObs(sre("h1"))}. quic-go declared ${pctObs(ratio(c.quicLost.quic, c.quicSent.quic))} of the devices’ QUIC packets lost. ` +
+      "All of these sit below netem’s drop rate because every packet sent counts, and pure acknowledgments are never resent. TCP also resends some segments that arrived, when an acknowledgment is lost or late.");
+  }
+  const fails = d3.sum(TR, (t) => c.fails[t.key] ?? 0), rec = d3.sum(TR, (t) => c.rec[t.key] ?? 0);
+  item(fails || rec ? "Failures and reconnects." : "No transport gave up.",
+    fails || rec
+      ? `Across the three fleets ${count(fails)} request${fails === 1 ? "" : "s"} failed and ${count(rec)} connection${rec === 1 ? " was" : "s were"} rebuilt: QUIC ${count(c.rec.quic ?? 0)}, HTTP/2 ${count(c.rec.h2 ?? 0)}, HTTP/1.1 ${count(c.rec.h1 ?? 0)}.`
+      : "None of the three fleets has had a request fail or a connection rebuilt in this run. Everything was delivered; the transports differ only in when.");
+}
+
+function renderCmp(c) {
+  const notice = d3.select("#cmp-notice");
+  if (!c || !c.on) {
+    notice.attr("hidden", null).html("The comparison fleets aren’t running. Start them with <code>make compare PROFILE=flaky COUNT=6</code>; this section fills in within a minute.");
+    return;
+  }
+  notice.attr("hidden", true);
+  const mdl = models(c);
+  writeCmp(c);
+  renderStacks(c);
+  renderDist(c, mdl);
+  renderDistTable(c);
+  writeTrade(c);
+}
+
 // ------------------------------------------------------------------ loop
 let lastGood = null;
 async function tick() {
   try {
-    const s = await load();
+    const [s, c] = await Promise.all([load(), loadCmp().catch((err) => ({ on: false, err }))]);
+    s.cmp = c;
     lastGood = s;
     writeStory(s);
     renderFleet(s);
@@ -1285,6 +1935,7 @@ async function tick() {
     renderPolls(s);
     renderPubsub(s);
     renderWs(s);
+    renderCmp(c);
     centerScroller();
     d3.select("#dateline").html(null).text(`Live from Prometheus. Updated ${clock(s.at)}, refreshing every 5 seconds.`);
   } catch (err) {
@@ -1308,7 +1959,11 @@ async function tick() {
 }
 tick();
 setInterval(tick, REFRESH_MS);
-addEventListener("resize", () => { if (lastGood) { renderDumbbells(lastGood); renderPolls(lastGood); renderPubsub(lastGood); } });
+addEventListener("resize", () => {
+  if (!lastGood) return;
+  renderDumbbells(lastGood); renderPolls(lastGood); renderPubsub(lastGood);
+  if (lastGood.cmp?.on) { renderStacks(lastGood.cmp); renderDist(lastGood.cmp, models(lastGood.cmp)); }
+});
 </script>
 </body>
 </html>

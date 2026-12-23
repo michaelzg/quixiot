@@ -6,12 +6,15 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/quic-go/quic-go"
 
 	"quixiot/internal/metrics"
+	"quixiot/internal/pubsubconn"
 	"quixiot/internal/wire"
 )
 
@@ -35,12 +38,22 @@ type PubSubMessage struct {
 }
 
 type PubSubSession struct {
+	// quic: a WebTransport session and its control stream.
 	session pubsubTransportSession
 	control *quic.Stream
+	// h2 and h1: one ordered connection carries every frame both ways.
+	conn       pubsubconn.Conn
+	connCtx    context.Context
+	connCancel context.CancelFunc
+
 	logger  *slog.Logger
 	metrics *metrics.ClientMetrics
 
 	incoming chan PubSubMessage
+	// incomingMu lets several readers deliver while closeIncoming waits for
+	// them: a send on a closed channel panics even inside a select.
+	incomingMu     sync.RWMutex
+	incomingClosed bool
 
 	writeMu         sync.Mutex
 	closeOnce       sync.Once
@@ -50,6 +63,9 @@ type PubSubSession struct {
 func (c *Client) ConnectPubSub(ctx context.Context, clientID string) (*PubSubSession, error) {
 	if clientID == "" {
 		return nil, fmt.Errorf("client: client ID is required")
+	}
+	if c.tcp != nil {
+		return c.connectPubSubTCP(ctx, clientID)
 	}
 
 	sess, resp, err := c.connectPubSubTransport(ctx, clientID)
@@ -108,6 +124,14 @@ func (p *PubSubSession) PublishDatagram(topic string, payload []byte) error {
 		Topic:   topic,
 		Payload: append([]byte(nil), payload...),
 	}
+	if p.conn != nil {
+		// TCP has no datagrams: telemetry waits its turn on the one stream.
+		if err := p.conn.WriteFrame(p.connCtx, frame); err != nil {
+			return fmt.Errorf("client: publish %s: %w", topic, err)
+		}
+		p.count(SurfaceStream, "out", topic)
+		return nil
+	}
 	data, err := wire.Encode(frame)
 	if err != nil {
 		return err
@@ -135,6 +159,11 @@ func (p *PubSubSession) Messages() <-chan PubSubMessage {
 func (p *PubSubSession) Close() error {
 	var closeErr error
 	p.closeOnce.Do(func() {
+		if p.conn != nil {
+			p.connCancel()
+			closeErr = p.conn.Close()
+			return
+		}
 		if p.control != nil {
 			if err := p.control.Close(); err != nil && closeErr == nil {
 				closeErr = err
@@ -152,6 +181,13 @@ func (p *PubSubSession) Close() error {
 func (p *PubSubSession) writeControl(ctx context.Context, frame wire.Frame) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+
+	if p.conn != nil {
+		if err := p.conn.WriteFrame(ctx, frame); err != nil {
+			return fmt.Errorf("client: write control frame: %w", err)
+		}
+		return nil
 	}
 
 	p.writeMu.Lock()
@@ -222,14 +258,76 @@ func (p *PubSubSession) deliver(frame wire.Frame, surface Surface) {
 		Surface: surface,
 	}
 	p.count(surface, "in", frame.Topic)
+	p.incomingMu.RLock()
+	defer p.incomingMu.RUnlock()
+	if p.incomingClosed {
+		return
+	}
 	select {
 	case p.incoming <- msg:
-	case <-p.session.Context().Done():
+	case <-p.done():
 	}
 }
 
+func (p *PubSubSession) done() <-chan struct{} {
+	if p.conn != nil {
+		return p.connCtx.Done()
+	}
+	return p.session.Context().Done()
+}
+
+// connectPubSubTCP opens pubsub for the h2 and h1 transports: an HTTP/2
+// stream on the device's one connection, or a WebSocket on its own.
+func (c *Client) connectPubSubTCP(ctx context.Context, clientID string) (*PubSubSession, error) {
+	hdr := http.Header{clientIDHeader: []string{clientID}}
+	var (
+		conn pubsubconn.Conn
+		err  error
+	)
+	if c.transport == metrics.TransportH2 {
+		conn, err = pubsubconn.DialH2(ctx, c.baseURL+"/pubsub", c.tcp.forRole(connPubSub), hdr)
+	} else {
+		conn, err = pubsubconn.DialH1(ctx, "wss"+strings.TrimPrefix(c.baseURL, "https")+"/pubsub", c.tcp.forRole(connPubSub), hdr)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("client: dial pubsub: %w", err)
+	}
+	connCtx, cancel := context.WithCancel(context.Background())
+	ps := &PubSubSession{
+		conn:       conn,
+		connCtx:    connCtx,
+		connCancel: cancel,
+		logger:     c.logger.With("client_id", clientID),
+		metrics:    c.metrics,
+		incoming:   make(chan PubSubMessage, 256),
+	}
+	go ps.readConn()
+	return ps, nil
+}
+
+func (p *PubSubSession) readConn() {
+	defer p.closeIncoming()
+	defer p.connCancel()
+	for {
+		frame, err := p.conn.ReadFrame(p.connCtx)
+		if err != nil {
+			if !errors.Is(err, io.EOF) && !errors.Is(err, context.Canceled) {
+				p.logger.Debug("pubsub conn reader stopped", "error", err)
+			}
+			return
+		}
+		p.deliver(frame, SurfaceStream)
+	}
+}
+
+// closeIncoming closes Messages once the session is done. Callers end the
+// session first, so a deliver blocked on a full channel returns and lets go
+// of the read lock.
 func (p *PubSubSession) closeIncoming() {
 	p.incomingCloseMu.Do(func() {
+		p.incomingMu.Lock()
+		defer p.incomingMu.Unlock()
+		p.incomingClosed = true
 		close(p.incoming)
 	})
 }

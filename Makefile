@@ -60,7 +60,7 @@ FLOW_PORT ?= 8090
 PROM_RETENTION ?= 1d
 PROM_RETENTION_SIZE ?= 1GB
 
-.PHONY: all build $(CMDS) test vet fmt tidy clean help certs ws-certs run-server run-proxy run-client run-fleet run-wsserver run-wsfleet ws-sim ws-up ws-down demo verify metrics grafana grafana-down grafana-logs grafana-status observability observability-down up down restart status logs
+.PHONY: all build $(CMDS) test vet fmt tidy clean help certs ws-certs compare compare-down compare-status compare-logs cmp-certs cmp-image run-server run-proxy run-client run-fleet run-wsserver run-wsfleet ws-sim ws-up ws-down demo verify metrics grafana grafana-down grafana-logs grafana-status observability observability-down up down restart status logs
 
 all: build
 
@@ -237,6 +237,68 @@ metrics: certs
 	@echo "[proxy]"
 	curl -fsS http://$(PROXY_METRICS_ADDR)/metrics
 
+# --- TCP twin: QUIC vs HTTP/2 vs HTTP/1.1 under identical tc netem ---
+
+# Six containers (quixiot-cmp-{quic,h2,h1}-{server,fleet}), one server and
+# one fleet per transport, all shaped by the same netem profile. COUNT and
+# PROFILE apply here too, with compare's own defaults (6 devices, flaky) when
+# not given on the command line. Uploads run for the first half of every
+# CMP_UPLOAD_CYCLE and pause for the second: the head-of-line control.
+CMP_COMPOSE_FILE ?= deploy/compare/docker-compose.yml
+CMP_CERT_DIR ?= var/certs/cmp
+CMP_BIN ?= $(BIN)/linux
+CMP_IMAGE ?= quixiot-cmp:local
+CMP_ARCH ?= $(shell docker version --format '{{.Server.Arch}}' 2>/dev/null || echo arm64)
+CMP_PROFILE = $(if $(filter command line environment,$(origin PROFILE)),$(PROFILE),flaky)
+CMP_COUNT = $(if $(filter command line environment,$(origin COUNT)),$(COUNT),6)
+CMP_POLL ?= 2s
+CMP_COMMAND ?= 2s
+CMP_TELEMETRY ?= 1s
+CMP_UPLOAD_INTERVAL ?= 20s
+CMP_UPLOAD_SIZE ?= 65536
+CMP_UPLOAD_CYCLE ?= 10m
+CMP_ENV = PROFILE=$(CMP_PROFILE) COUNT=$(CMP_COUNT) CMP_IMAGE=$(CMP_IMAGE) CMP_CERT_DIR=$(abspath $(CMP_CERT_DIR)) \
+	CMP_POLL=$(CMP_POLL) CMP_COMMAND=$(CMP_COMMAND) CMP_TELEMETRY=$(CMP_TELEMETRY) \
+	CMP_UPLOAD_INTERVAL=$(CMP_UPLOAD_INTERVAL) CMP_UPLOAD_SIZE=$(CMP_UPLOAD_SIZE) CMP_UPLOAD_CYCLE=$(CMP_UPLOAD_CYCLE) \
+	LOG_LEVEL=$(LOG_LEVEL)
+
+# A CA and server leaf valid for the three servers' fixed data-network IPs.
+cmp-certs: server
+	@if [ ! -f $(CMP_CERT_DIR)/server.pem ]; then \
+		mkdir -p $(CMP_CERT_DIR) && \
+		$(BIN)/server --gen-certs --cert-dir $(CMP_CERT_DIR) \
+			--sans 10.231.1.10,10.231.2.10,10.231.3.10,localhost,127.0.0.1 --log-level warn; \
+	fi
+
+# Linux binaries for the Docker VM's architecture, baked into a small image.
+cmp-image:
+	@mkdir -p $(CMP_BIN)
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(CMP_ARCH) $(GO) build -o $(CMP_BIN)/server ./cmd/server
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(CMP_ARCH) $(GO) build -o $(CMP_BIN)/fleet ./cmd/fleet
+	docker build -q -t $(CMP_IMAGE) -f deploy/compare/Dockerfile $(CMP_BIN)
+
+compare: cmp-certs cmp-image
+	$(CMP_ENV) $(COMPOSE) -f $(CMP_COMPOSE_FILE) up -d --force-recreate
+	@echo
+	@echo "compare: profile=$(CMP_PROFILE), $(CMP_COUNT) devices per transport (quic, h2, h1)"
+	@echo "  uploads on for the first half of every $(CMP_UPLOAD_CYCLE), off for the second (the control)"
+	@echo "  metrics: 127.0.0.1:9121-9126, scraped by Prometheus as job quixiot-cmp"
+	@echo "  page:    http://127.0.0.1:$(FLOW_PORT)/#tcp  (needs 'make grafana')"
+	@echo "  stop:    make compare-down"
+
+compare-down:
+	$(CMP_ENV) $(COMPOSE) -f $(CMP_COMPOSE_FILE) down --remove-orphans
+
+compare-status:
+	@$(CMP_ENV) $(COMPOSE) -f $(CMP_COMPOSE_FILE) ps
+	@for port in 9122 9124 9126; do \
+		curl -fsS http://127.0.0.1:$$port/metrics 2>/dev/null | \
+			awk -v p=$$port '/^quixiot_fleet_devices_connected /{c=$$2} /^quixiot_fleet_uploads_enabled /{u=$$2} END{printf "  fleet :%s connected=%s uploads_enabled=%s\n", p, c, u}'; \
+	done
+
+compare-logs:
+	$(CMP_ENV) $(COMPOSE) -f $(CMP_COMPOSE_FILE) logs -f --tail=50
+
 # --- Observability stack (Prometheus + Grafana via docker compose) ---
 
 # Bring up the Grafana + Prometheus stack. Components keep running on the host
@@ -388,3 +450,6 @@ help:
 	@echo "  restart          down then up"
 	@echo "  status           show running/stopped state per component and connected devices"
 	@echo "  logs             tail -F server + proxy + fleet logs"
+	@echo "  compare          QUIC vs h2 vs h1 fleets in Docker behind one tc netem profile (PROFILE=flaky COUNT=6)"
+	@echo "  compare-down     stop and remove the quixiot-cmp-* containers"
+	@echo "  compare-status   show the compare containers and their fleets' state"

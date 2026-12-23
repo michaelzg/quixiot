@@ -53,18 +53,25 @@ type Options struct {
 }
 
 type Server struct {
+	*app
 	packetConn net.PacketConn
 	transport  *quic.Transport
 	listener   *quic.EarlyListener
 	http3      *http3.Server
 	wt         *webtransport.Server
-	broker     *broker.Broker
-	metrics    *metrics.ServerMetrics
-	logger     *slog.Logger
-	version    string
-	startedAt  time.Time
-	reqSeq     uint64
 	closeOnce  sync.Once
+}
+
+// app is what every transport's server shares: the handlers, the broker
+// and the metrics. Only how requests arrive differs.
+type app struct {
+	broker    *broker.Broker
+	metrics   *metrics.ServerMetrics
+	logger    *slog.Logger
+	version   string
+	startedAt time.Time
+	reqSeq    uint64
+	surface   string // server_bytes_total surface label of HTTP bodies: h3, h2 or h1
 }
 
 type stateResponse struct {
@@ -89,72 +96,14 @@ func New(opts Options) (*Server, error) {
 		return nil, fmt.Errorf("server: TLS config is required")
 	}
 
-	log := opts.Logger
-	if log == nil {
-		log = slog.Default()
+	a, err := newApp(opts.Logger, opts.Version, opts.StartedAt, opts.UploadDir, opts.UploadMaxBytes, opts.Metrics, "h3")
+	if err != nil {
+		return nil, err
 	}
-	uploadDir := opts.UploadDir
-	if uploadDir == "" {
-		uploadDir = "var/uploads"
-	}
-	uploadMaxBytes := opts.UploadMaxBytes
-	if uploadMaxBytes < 0 {
-		return nil, fmt.Errorf("server: upload max bytes must be non-negative")
-	}
-	if uploadMaxBytes == 0 {
-		uploadMaxBytes = DefaultUploadMaxBytes
-	}
-	if err := os.MkdirAll(uploadDir, 0o755); err != nil {
-		return nil, fmt.Errorf("server: create upload dir: %w", err)
-	}
-	if pruned, err := upload.PruneDir(uploadDir, uploadMaxBytes, ""); err != nil {
-		return nil, fmt.Errorf("server: prune upload dir: %w", err)
-	} else if pruned.RemovedFiles > 0 {
-		log.Warn("pruned upload storage at startup",
-			"dir", uploadDir,
-			"max_bytes", pruned.MaxBytes,
-			"remaining_bytes", pruned.RemainingBytes,
-			"removed_files", pruned.RemovedFiles,
-			"removed_bytes", pruned.RemovedBytes,
-		)
-	}
-	version := opts.Version
-	if version == "" {
-		version = defaultVersion
-	}
-	startedAt := opts.StartedAt
-	if startedAt.IsZero() {
-		startedAt = time.Now().UTC()
-	}
-
-	s := &Server{
-		packetConn: opts.PacketConn,
-		logger:     log,
-		version:    version,
-		startedAt:  startedAt,
-		metrics:    opts.Metrics,
-	}
-	s.broker = broker.New(log, s.metrics)
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /state", s.handleState)
-	mux.HandleFunc("GET /config/{clientID}", s.handleConfig)
-	mux.Handle("POST /files/{name}", upload.Handler{
-		Dir:             uploadDir,
-		Logger:          log,
-		MaxStorageBytes: uploadMaxBytes,
-		OnStored: func(resp upload.Response) {
-			if s.metrics == nil {
-				return
-			}
-			s.metrics.UploadBytes.Observe(float64(resp.Bytes))
-			s.metrics.UploadDuration.Observe(float64(resp.DurationMillis) / 1000)
-		},
-	})
+	log := a.logger
+	s := &Server{app: a, packetConn: opts.PacketConn}
+	mux := a.mux(opts.UploadDir, opts.UploadMaxBytes)
 	mux.HandleFunc("CONNECT /pubsub", s.handlePubSub)
-	if s.metrics != nil {
-		mux.Handle("/metrics", metrics.Handler(s.metrics.Registry))
-	}
 
 	s.transport = &quic.Transport{Conn: opts.PacketConn}
 	listener, err := s.transport.ListenEarly(http3.ConfigureTLSConfig(opts.TLSConfig), quicConfig())
@@ -197,6 +146,79 @@ func New(opts Options) (*Server, error) {
 		ApplicationProtocols: []string{pubsubProtocol},
 	}
 	return s, nil
+}
+
+// newApp prepares the upload directory and the state every server shares.
+func newApp(log *slog.Logger, version string, startedAt time.Time, uploadDir string, uploadMaxBytes int64, m *metrics.ServerMetrics, surface string) (*app, error) {
+	if log == nil {
+		log = slog.Default()
+	}
+	if uploadDir == "" {
+		uploadDir = "var/uploads"
+	}
+	if uploadMaxBytes < 0 {
+		return nil, fmt.Errorf("server: upload max bytes must be non-negative")
+	}
+	if uploadMaxBytes == 0 {
+		uploadMaxBytes = DefaultUploadMaxBytes
+	}
+	if err := os.MkdirAll(uploadDir, 0o755); err != nil {
+		return nil, fmt.Errorf("server: create upload dir: %w", err)
+	}
+	if pruned, err := upload.PruneDir(uploadDir, uploadMaxBytes, ""); err != nil {
+		return nil, fmt.Errorf("server: prune upload dir: %w", err)
+	} else if pruned.RemovedFiles > 0 {
+		log.Warn("pruned upload storage at startup",
+			"dir", uploadDir,
+			"max_bytes", pruned.MaxBytes,
+			"remaining_bytes", pruned.RemainingBytes,
+			"removed_files", pruned.RemovedFiles,
+			"removed_bytes", pruned.RemovedBytes,
+		)
+	}
+	if version == "" {
+		version = defaultVersion
+	}
+	if startedAt.IsZero() {
+		startedAt = time.Now().UTC()
+	}
+	return &app{
+		broker:    broker.New(log, m),
+		metrics:   m,
+		logger:    log,
+		version:   version,
+		startedAt: startedAt,
+		surface:   surface,
+	}, nil
+}
+
+// mux routes the polls, uploads and metrics. Each server adds its own pubsub route.
+func (a *app) mux(uploadDir string, uploadMaxBytes int64) *http.ServeMux {
+	if uploadDir == "" {
+		uploadDir = "var/uploads"
+	}
+	if uploadMaxBytes == 0 {
+		uploadMaxBytes = DefaultUploadMaxBytes
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /state", a.handleState)
+	mux.HandleFunc("GET /config/{clientID}", a.handleConfig)
+	mux.Handle("POST /files/{name}", upload.Handler{
+		Dir:             uploadDir,
+		Logger:          a.logger,
+		MaxStorageBytes: uploadMaxBytes,
+		OnStored: func(resp upload.Response) {
+			if a.metrics == nil {
+				return
+			}
+			a.metrics.UploadBytes.Observe(float64(resp.Bytes))
+			a.metrics.UploadDuration.Observe(float64(resp.DurationMillis) / 1000)
+		},
+	})
+	if a.metrics != nil {
+		mux.Handle("/metrics", metrics.Handler(a.metrics.Registry))
+	}
+	return mux
 }
 
 func (s *Server) Addr() net.Addr {
@@ -262,7 +284,7 @@ func quicConfig() *quic.Config {
 	}
 }
 
-func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
+func (s *app) handleState(w http.ResponseWriter, r *http.Request) {
 	reqLog := s.requestLogger(r)
 	resp := stateResponse{
 		Version:      s.version,
@@ -276,7 +298,7 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 	reqLog.Debug("served state", "uptime_millis", resp.UptimeMillis)
 }
 
-func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
+func (s *app) handleConfig(w http.ResponseWriter, r *http.Request) {
 	clientID := r.PathValue("clientID")
 	reqLog := s.requestLogger(r).With("client_id", clientID)
 	resp := configResponse{
@@ -298,7 +320,7 @@ func (s *Server) handlePubSub(w http.ResponseWriter, r *http.Request) {
 	s.broker.HandleRequest(w, r, s.wt)
 }
 
-func (s *Server) instrumentHTTP(next http.Handler) http.Handler {
+func (s *app) instrumentHTTP(next http.Handler) http.Handler {
 	if s.metrics == nil {
 		return next
 	}
@@ -310,10 +332,10 @@ func (s *Server) instrumentHTTP(next http.Handler) http.Handler {
 		path := routeLabel(r)
 		s.metrics.HTTPDuration.WithLabelValues(r.Method, path, strconv.Itoa(rec.status)).Observe(time.Since(start).Seconds())
 		if r.ContentLength > 0 {
-			s.metrics.Bytes.WithLabelValues("h3", "in").Add(float64(r.ContentLength))
+			s.metrics.Bytes.WithLabelValues(s.surface, "in").Add(float64(r.ContentLength))
 		}
 		if rec.bytes > 0 {
-			s.metrics.Bytes.WithLabelValues("h3", "out").Add(float64(rec.bytes))
+			s.metrics.Bytes.WithLabelValues(s.surface, "out").Add(float64(rec.bytes))
 		}
 	})
 }
@@ -407,7 +429,7 @@ func (r *statusRecorder) HTTPStream() *http3.Stream {
 	return nil
 }
 
-func (s *Server) requestLogger(r *http.Request) *slog.Logger {
+func (s *app) requestLogger(r *http.Request) *slog.Logger {
 	reqID := strconv.FormatUint(atomic.AddUint64(&s.reqSeq, 1), 10)
 	return logging.RequestAttrs(s.logger, r.Method, r.URL.Path, r.RemoteAddr, reqID)
 }

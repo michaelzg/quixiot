@@ -1,0 +1,116 @@
+# The TCP twin: one server and one fleet per transport (quic, h2, h1), each
+# pair on its own data network, all six shaped by the same tc netem profile.
+#
+#   make compare PROFILE=flaky COUNT=6     # up (rebuilds binaries and image)
+#   make compare-down                      # down
+#
+# Every container shapes its own egress on its data network: the fleet the
+# to_server direction, the server to_client (internal/netem). The data
+# networks are internal, so published metrics ports and the default route go
+# through the compose default network, which netem leaves alone, and
+# Prometheus scrapes never share the shaped link.
+#
+# Metrics land on the host's loopback for Prometheus (deploy/prometheus.yml,
+# job quixiot-cmp): 9121/9122 quic server/fleet, 9123/9124 h2, 9125/9126 h1.
+name: quixiot-cmp
+
+x-node: &node
+  image: ${CMP_IMAGE:-quixiot-cmp:local}
+  cap_add: [NET_ADMIN]
+  environment:
+    # quic-go would otherwise hand the kernel multi-packet UDP GSO batches,
+    # which netem drops whole; TCP's GSO is capped by the binaries themselves.
+    QUIC_GO_DISABLE_GSO: "true"
+  volumes:
+    - ${CMP_CERT_DIR:-../../var/certs/cmp}:/certs:ro
+  logging:
+    driver: json-file
+    options: {max-size: "10m", max-file: "2"}
+
+x-server-args: &server-args
+  - --addr=:4444
+  - --cert-file=/certs/server.pem
+  - --key-file=/certs/server.key
+  - --ca-file=/certs/ca.pem
+  - --upload-dir=/tmp/uploads
+  - --upload-max-bytes=268435456
+  - --metrics-plain-addr=:9103
+  - --netem-profile=${PROFILE:-flaky}
+  - --netem-scale=${COUNT:-6}
+  - --log-level=${LOG_LEVEL:-info}
+
+x-fleet-args: &fleet-args
+  - --ca-file=/certs/ca.pem
+  - --count=${COUNT:-6}
+  - --site-size=${COUNT:-6}
+  - --ramp=${CMP_RAMP:-3s}
+  - --poll-interval=${CMP_POLL:-2s}
+  - --upload-interval=${CMP_UPLOAD_INTERVAL:-20s}
+  - --upload-size=${CMP_UPLOAD_SIZE:-65536}
+  - --telemetry-interval=${CMP_TELEMETRY:-1s}
+  - --command-interval=${CMP_COMMAND:-2s}
+  - --upload-cycle=${CMP_UPLOAD_CYCLE:-10m}
+  - --metrics-addr=:9106
+  - --netem-profile=${PROFILE:-flaky}
+  - --log-level=${LOG_LEVEL:-info}
+
+services:
+  quic-server:
+    <<: *node
+    container_name: quixiot-cmp-quic-server
+    entrypoint: [server, --transport=quic, --netem-subnet=10.231.1.0/24]
+    command: *server-args
+    networks: {quic: {ipv4_address: 10.231.1.10}, default: {}}
+    ports: ["127.0.0.1:9121:9103"]
+  quic-fleet:
+    <<: *node
+    container_name: quixiot-cmp-quic-fleet
+    depends_on: [quic-server]
+    entrypoint: [fleet, --transport=quic, --server-url=https://10.231.1.10:4444, --netem-subnet=10.231.1.0/24]
+    command: *fleet-args
+    networks: {quic: {}, default: {}}
+    ports: ["127.0.0.1:9122:9106"]
+
+  h2-server:
+    <<: *node
+    container_name: quixiot-cmp-h2-server
+    entrypoint: [server, --transport=h2, --netem-subnet=10.231.2.0/24]
+    command: *server-args
+    networks: {h2: {ipv4_address: 10.231.2.10}, default: {}}
+    ports: ["127.0.0.1:9123:9103"]
+  h2-fleet:
+    <<: *node
+    container_name: quixiot-cmp-h2-fleet
+    depends_on: [h2-server]
+    entrypoint: [fleet, --transport=h2, --server-url=https://10.231.2.10:4444, --netem-subnet=10.231.2.0/24]
+    command: *fleet-args
+    networks: {h2: {}, default: {}}
+    ports: ["127.0.0.1:9124:9106"]
+
+  h1-server:
+    <<: *node
+    container_name: quixiot-cmp-h1-server
+    entrypoint: [server, --transport=h1, --netem-subnet=10.231.3.0/24]
+    command: *server-args
+    networks: {h1: {ipv4_address: 10.231.3.10}, default: {}}
+    ports: ["127.0.0.1:9125:9103"]
+  h1-fleet:
+    <<: *node
+    container_name: quixiot-cmp-h1-fleet
+    depends_on: [h1-server]
+    entrypoint: [fleet, --transport=h1, --server-url=https://10.231.3.10:4444, --netem-subnet=10.231.3.0/24]
+    command: *fleet-args
+    networks: {h1: {}, default: {}}
+    ports: ["127.0.0.1:9126:9106"]
+
+networks:
+  default: {}
+  quic:
+    internal: true
+    ipam: {config: [{subnet: 10.231.1.0/24}]}
+  h2:
+    internal: true
+    ipam: {config: [{subnet: 10.231.2.0/24}]}
+  h1:
+    internal: true
+    ipam: {config: [{subnet: 10.231.3.0/24}]}

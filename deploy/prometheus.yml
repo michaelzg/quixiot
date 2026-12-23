@@ -44,3 +44,22 @@ scrape_configs:
       - targets: ["host.docker.internal:9108"]
         labels:
           component: ws-fleet
+
+  # TCP twin (make compare): a server and a fleet per transport, in Docker
+  # behind one tc netem profile, published on the host's loopback. Client
+  # series carry transport="quic|h2|h1" themselves; mode labels the server
+  # side the same way. netem counters (quixiot_netem_*) come from both.
+  - job_name: quixiot-cmp
+    static_configs:
+      - targets: ["host.docker.internal:9121"]
+        labels: {component: cmp-server, mode: quic}
+      - targets: ["host.docker.internal:9122"]
+        labels: {component: cmp-fleet, mode: quic}
+      - targets: ["host.docker.internal:9123"]
+        labels: {component: cmp-server, mode: h2}
+      - targets: ["host.docker.internal:9124"]
+        labels: {component: cmp-fleet, mode: h2}
+      - targets: ["host.docker.internal:9125"]
+        labels: {component: cmp-server, mode: h1}
+      - targets: ["host.docker.internal:9126"]
+        labels: {component: cmp-fleet, mode: h1}

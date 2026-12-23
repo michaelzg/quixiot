@@ -157,11 +157,40 @@ make grafana-status  # ps for the two containers
 - **Lost packets cost time, not answers**: a histogram of every poll's duration, with two round trips, the median and the slowest 1% marked
 - **Datagrams are never resent**: the share of telemetry (datagrams) and commands (streams) that arrive, against the expected (1 − p)², and what resending costs streams in latency
 - **A second fleet: 1000 devices on WebSockets**, when `make ws-up` is running: every device, its site, reconnects, each message type's rate and latency, and what one TCP + TLS 1.3 + WebSocket connect costs
-- **QUIC against TCP**: a placeholder for a TCP fleet behind the same proxy, then what QUIC costs (blocked UDP, CPU, keepalives, visibility for network tools)
+- **What TCP does with the same packets**, when `make compare` is running: the three transports' connections side by side with the loss netem applied to each, the measured distribution of poll and command latency for QUIC, HTTP/2 and HTTP/1.1 with uploads running and paused (the page's old Monte Carlo model as dashed lines), and the tradeoffs from the same run (datagrams lost for good, HTTP/1.1's extra connections and handshakes, upload throughput, resends). See [The TCP twin](#the-tcp-twin-quic-vs-http2-vs-http11-under-the-same-loss)
+- **What QUIC costs**: blocked UDP, CPU, keepalives, visibility for network tools
 
 nginx forwards `/api/v1/` to Prometheus, so the page needs no CORS setup. To open the file without the container, serve `deploy/flow/` with any static server and add `?prom=http://127.0.0.1:9090`; Prometheus allows cross-origin reads by default.
 
-Prometheus targets page: <http://127.0.0.1:9090/targets>. The stack scrapes five targets: server, proxy and QUIC fleet (`quixiot-fleet`), plus the WebSocket hub and fleet.
+Prometheus targets page: <http://127.0.0.1:9090/targets>. The stack scrapes five targets: server, proxy and QUIC fleet (`quixiot-fleet`), plus the WebSocket hub and fleet, and the six compare containers (`quixiot-cmp`) when they run. The page and the Grafana dashboard name their jobs, so the compare fleets never add into the host fleet's numbers.
+
+## The TCP twin: QUIC vs HTTP/2 vs HTTP/1.1 under the same loss
+
+Every QUIC device sends its polls (HTTP/3), uploads (HTTP/3) and pubsub (WebTransport) over one connection. The twin runs the same devices and the same work over TCP, so the page can show measured head-of-line blocking instead of a model:
+
+```bash
+make compare PROFILE=flaky COUNT=6     # six containers: quixiot-cmp-{quic,h2,h1}-{server,fleet}
+make compare-status                    # containers, devices connected, uploads on or paused
+make compare-down
+```
+
+`--transport` on `cmd/server`, `cmd/client` and `cmd/fleet` picks the stack. The roles, wire format, upload handler and broker are shared:
+
+| `--transport` | Connections per device | Polls and uploads | Pubsub |
+| --- | --- | --- | --- |
+| `quic` (default) | 1 QUIC | HTTP/3 streams | WebTransport streams and datagrams |
+| `h2` | 1 TCP + TLS 1.3 | HTTP/2 streams | a full-duplex HTTP/2 stream (`POST /pubsub`) on the same connection |
+| `h1` | 3 TCP + TLS 1.3 | one HTTP/1.1 keep-alive connection each | a WebSocket (RFC 6455) on its own connection |
+
+Pubsub over h2 is not a WebSocket: Go 1.26's server accepts RFC 8441 extended CONNECT only with `GODEBUG=http2xconnect=1`, and its client refuses to send the `:protocol` pseudo-header at all. The h2 devices instead hold one long request whose body and response both stream, framed exactly like the WebTransport stream.
+
+**Impairment.** The proxy only handles UDP, so all three transports run in Docker behind Linux `tc netem`, set from the same profiles (`internal/netem`): each container shapes its own egress on its data network, the fleet the `to_server` direction and the server `to_client`. Loss maps to `loss random`, `Latency + U[0, Jitter]` to `delay (Latency + Jitter/2) ± Jitter/2`, and the per-device bandwidth times `COUNT` to `rate` (netem shapes the whole container). Duplicates and reordering are left out. GSO is capped at one segment and `QUIC_GO_DISABLE_GSO=true`, so netem drops single packets for every transport. The netem counters come out as `quixiot_netem_{sent,dropped}_packets_total{transport,direction}`, so Prometheus shows the loss each transport actually got.
+
+**Control.** Uploads run for the first half of every `CMP_UPLOAD_CYCLE` (default `10m`) and pause for the second, on the wall clock so the three fleets switch together. Poll and pubsub latencies carry `uploads="on|off"`; a sample counts as `off` only if no upload of its device was in flight at any point during it.
+
+**Metrics.** Client histograms carry `transport="quic|h2|h1"`, with buckets every ~12% between 10 ms and 2 s. From `TCP_INFO` (Linux): `quixiot_client_tcp_retransmits_total`, `_segments_out_total`, smoothed RTT in `quixiot_client_rtt_seconds{conn}`, `quixiot_client_tcp_bytes_in_flight`, `_cwnd_segments` and `_notsent_bytes` per connection role, and the server's `quixiot_server_tcp_*`. QUIC's counterpart is `quixiot_client_quic_packets_{lost,sent}_total`.
+
+The schedule defaults to a poll and a command every 2 s, telemetry every 1 s, and a 64 KiB upload every 20 s per device (`CMP_POLL`, `CMP_COMMAND`, `CMP_TELEMETRY`, `CMP_UPLOAD_INTERVAL`, `CMP_UPLOAD_SIZE`), the same for every transport. Metrics are published on `127.0.0.1:9121`–`9126` and scraped as job `quixiot-cmp`. Images build from the local `nginx:1.27-alpine` with `iproute2` added, so nothing new is pulled.
 
 ## Demo And Verification
 
@@ -278,6 +307,8 @@ Knobs (Make variable → flag): `WS_COUNT` (`--count`), `WS_RAMP` (`--ramp`), `W
 - `make run-wsserver` / `make run-wsfleet WS_COUNT=1000`: run the WebSocket hub / device fleet in the foreground
 - `make ws-sim WS_DURATION=60s WS_CHURN=2s`: one-shot WebSocket fleet run with a pass/fail report
 - `make ws-up` / `make ws-down`: start / stop the WebSocket hub and fleet in the background
+- `make compare PROFILE=flaky COUNT=6` / `make compare-down`: start / remove the TCP twin (QUIC, HTTP/2 and HTTP/1.1 fleets in Docker behind tc netem)
+- `make compare-status` / `make compare-logs`: the compare containers and their fleets / their logs
 
 ## Expected Behavior
 

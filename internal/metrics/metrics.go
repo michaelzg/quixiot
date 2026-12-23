@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"math"
 	"net/http"
 	"strings"
 
@@ -23,19 +24,47 @@ type ServerMetrics struct {
 	Streams           *prometheus.CounterVec
 	UploadBytes       prometheus.Histogram
 	UploadDuration    prometheus.Histogram
+
+	// TCP servers (h2, h1) only: the kernel's TCP_INFO for every accepted
+	// connection, sampled every second. Retransmits here are segments lost
+	// on the way to the devices.
+	TCPRetransmits prometheus.Counter
+	TCPSegmentsOut prometheus.Counter
+	TCPRTT         prometheus.Histogram
 }
 
+// ClientMetrics are the device-side measurements. Every series carries the
+// transport the device used (quic, h2 or h1), so fleets on different stacks
+// can share one Prometheus and still be told apart. The transport is fixed
+// per process, so NewClient curries it in and call sites only name the rest.
 type ClientMetrics struct {
-	Registry *prometheus.Registry
+	Registry  *prometheus.Registry
+	Transport string
 
 	Reconnects        prometheus.Counter
-	Failures          *prometheus.CounterVec
-	HandshakeDuration prometheus.Histogram
-	RTT               prometheus.Histogram
-	PubSubMessages    *prometheus.CounterVec
-	PublishLatency    *prometheus.HistogramVec
-	UploadDuration    prometheus.Histogram
-	PollDuration      prometheus.Histogram
+	Failures          *prometheus.CounterVec // role
+	HandshakeDuration prometheus.ObserverVec // conn
+	RTT               prometheus.ObserverVec // conn
+	PubSubMessages    *prometheus.CounterVec // surface, direction, kind
+	PublishLatency    prometheus.ObserverVec // surface, kind, uploads
+	UploadDuration    prometheus.Observer
+	UploadBytes       prometheus.Counter
+	PollDuration      prometheus.ObserverVec // uploads
+	Connections       *prometheus.GaugeVec   // conn
+
+	// From the kernel's TCP_INFO, sampled every second per TCP connection
+	// (Linux only; h2 and h1). conn is shared for h2, poll/upload/pubsub for h1.
+	TCPRetransmits   *prometheus.CounterVec // conn
+	TCPSegmentsOut   *prometheus.CounterVec // conn
+	TCPBytesInFlight prometheus.ObserverVec // conn
+	TCPCwnd          prometheus.ObserverVec // conn
+	// Bytes queued in the kernel behind what is in flight: on a shared h2
+	// connection a poll written now leaves only after all of them.
+	TCPNotSent prometheus.ObserverVec // conn
+
+	// quic-go's own loss accounting, the QUIC counterpart of TCPRetransmits.
+	QUICPacketsLost *prometheus.CounterVec // conn
+	QUICPacketsSent *prometheus.CounterVec // conn
 }
 
 type ProxyMetrics struct {
@@ -60,12 +89,12 @@ func NewServer() *ServerMetrics {
 		ConnectionsActive: prometheus.NewGauge(prometheus.GaugeOpts{
 			Namespace: namespace,
 			Name:      "server_connections_active",
-			Help:      "Current number of active QUIC connections on the server.",
+			Help:      "Current number of active connections on the server (QUIC, or TCP for the h2 and h1 transports).",
 		}),
 		ConnectionsTotal: prometheus.NewCounter(prometheus.CounterOpts{
 			Namespace: namespace,
 			Name:      "server_connections_total",
-			Help:      "Total QUIC connections accepted by the server.",
+			Help:      "Total connections accepted by the server (QUIC, or TCP for the h2 and h1 transports).",
 		}),
 		HandshakeDuration: prometheus.NewHistogram(prometheus.HistogramOpts{
 			Namespace: namespace,
@@ -111,8 +140,27 @@ func NewServer() *ServerMetrics {
 			Help:      "Observed upload handler duration in seconds.",
 			Buckets:   prometheus.DefBuckets,
 		}),
+		TCPRetransmits: prometheus.NewCounter(prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "server_tcp_retransmits_total",
+			Help:      "TCP segments the server retransmitted (TCP_INFO total_retrans), summed over its connections. TCP transports only.",
+		}),
+		TCPSegmentsOut: prometheus.NewCounter(prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "server_tcp_segments_out_total",
+			Help:      "TCP segments the server sent, retransmissions included (TCP_INFO segs_out). TCP transports only.",
+		}),
+		TCPRTT: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Namespace: namespace,
+			Name:      "server_tcp_rtt_seconds",
+			Help:      "Smoothed RTT (TCP_INFO srtt) of each server TCP connection, sampled every second. TCP transports only.",
+			Buckets:   LatencyBuckets,
+		}),
 	}
 	register(reg,
+		m.TCPRetransmits,
+		m.TCPSegmentsOut,
+		m.TCPRTT,
 		m.ConnectionsActive,
 		m.ConnectionsTotal,
 		m.HandshakeDuration,
@@ -127,78 +175,173 @@ func NewServer() *ServerMetrics {
 	return m
 }
 
-// clientLatencyBuckets spans 5 ms to 30 s in 26 even steps on a log scale,
-// fine enough to draw how a fleet's requests spread out on a bad network.
-var clientLatencyBuckets = prometheus.ExponentialBucketsRange(0.005, 30, 26)
+// LatencyBuckets are the bucket bounds of every client latency histogram:
+// 20 per decade (about 12% apart) from 10 ms to 2 s, where p50, p90 and p99 of
+// polls and pubsub sit on every profile, and coarser outside that band, from
+// 1 ms up to 60 s. DefBuckets jump from 250 ms to 500 ms to 1 s, which hides
+// exactly the difference the TCP comparison measures.
+var LatencyBuckets = latencyBuckets()
 
-func NewClient() *ClientMetrics {
-	reg := newRegistry()
-	m := &ClientMetrics{
-		Registry: reg,
-		Reconnects: prometheus.NewCounter(prometheus.CounterOpts{
-			Namespace: namespace,
-			Name:      "client_reconnects_total",
-			Help:      "QUIC connections re-established after the previous one closed.",
-		}),
-		Failures: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Namespace: namespace,
-			Name:      "client_failures_total",
-			Help:      "Polls, uploads and publishes that returned an error, by role.",
-		}, []string{"role"}),
-		HandshakeDuration: prometheus.NewHistogram(prometheus.HistogramOpts{
-			Namespace: namespace,
-			Name:      "client_handshake_duration_seconds",
-			Help:      "Observed QUIC handshake duration on the client side.",
-			Buckets:   prometheus.DefBuckets,
-		}),
-		// Sampled once a second per connection, so a fleet sharing this
-		// registry reports the distribution across all of its devices.
-		RTT: prometheus.NewHistogram(prometheus.HistogramOpts{
-			Namespace: namespace,
-			Name:      "client_rtt_seconds",
-			Help:      "Smoothed RTT of the active QUIC connection, sampled every second.",
-			Buckets:   prometheus.ExponentialBuckets(0.001, 2, 14), // 1 ms .. ~8 s
-		}),
-		// surface is datagram (never resent) or stream (resent until delivered).
-		PubSubMessages: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Namespace: namespace,
-			Name:      "client_pubsub_messages_total",
-			Help:      "Pubsub messages sent or received by the client, by surface, direction and topic kind.",
-		}, []string{"surface", "direction", "kind"}),
-		PublishLatency: prometheus.NewHistogramVec(prometheus.HistogramOpts{
-			Namespace: namespace,
-			Name:      "client_publish_latency_seconds",
-			Help:      "Publish-to-receive latency of stamped pubsub payloads, by the surface they arrived on.",
-			Buckets:   clientLatencyBuckets,
-		}, []string{"surface"}),
-		UploadDuration: prometheus.NewHistogram(prometheus.HistogramOpts{
-			Namespace: namespace,
-			Name:      "client_upload_duration_seconds",
-			Help:      "Observed uploader role latency in seconds.",
-			Buckets:   clientLatencyBuckets,
-		}),
-		PollDuration: prometheus.NewHistogram(prometheus.HistogramOpts{
-			Namespace: namespace,
-			Name:      "client_poll_duration_seconds",
-			Help:      "Observed poller role latency in seconds.",
-			Buckets:   clientLatencyBuckets,
-		}),
+func latencyBuckets() []float64 {
+	out := []float64{0.001, 0.002, 0.005}
+	for k := 0; k <= 46; k++ { // 10 ms .. 2 s
+		out = append(out, roundSig(0.01*math.Pow(10, float64(k)/20), 3))
 	}
-	register(reg,
-		m.Reconnects,
-		m.Failures,
-		m.HandshakeDuration,
-		m.RTT,
-		m.PubSubMessages,
-		m.PublishLatency,
-		m.UploadDuration,
-		m.PollDuration,
-	)
+	for _, v := range []float64{2.5, 3, 4, 5, 6.5, 8, 10, 13, 16, 20, 25, 30, 45, 60} {
+		out = append(out, v)
+	}
+	return out
+}
+
+func roundSig(v float64, digits int) float64 {
+	if v == 0 {
+		return 0
+	}
+	scale := math.Pow(10, float64(digits)-math.Ceil(math.Log10(math.Abs(v))))
+	return math.Round(v*scale) / scale
+}
+
+// Transports a client can run over. The label value of every client series.
+const (
+	TransportQUIC = "quic"
+	TransportH2   = "h2"
+	TransportH1   = "h1"
+)
+
+// NewClient returns the client metrics of a process whose devices all use
+// transport (quic, h2 or h1; empty means quic).
+func NewClient(transport string) *ClientMetrics {
+	if transport == "" {
+		transport = TransportQUIC
+	}
+	reg := newRegistry()
+	t := prometheus.Labels{"transport": transport}
+	vec := func(opts prometheus.HistogramOpts, labels ...string) *prometheus.HistogramVec {
+		opts.Namespace = namespace
+		return prometheus.NewHistogramVec(opts, append([]string{"transport"}, labels...))
+	}
+	counter := func(opts prometheus.CounterOpts, labels ...string) *prometheus.CounterVec {
+		opts.Namespace = namespace
+		return prometheus.NewCounterVec(opts, append([]string{"transport"}, labels...))
+	}
+
+	reconnects := counter(prometheus.CounterOpts{
+		Name: "client_reconnects_total",
+		Help: "Connections re-established after the previous one closed, by transport.",
+	})
+	failures := counter(prometheus.CounterOpts{
+		Name: "client_failures_total",
+		Help: "Polls, uploads and publishes that returned an error, by transport and role.",
+	}, "role")
+	handshake := vec(prometheus.HistogramOpts{
+		Name:    "client_handshake_duration_seconds",
+		Help:    "Time to open a connection: the QUIC handshake, or TCP connect plus the TLS 1.3 handshake. conn names the connection (shared, or poll/upload/pubsub for h1).",
+		Buckets: LatencyBuckets,
+	}, "conn")
+	// Sampled once a second per connection, so a fleet sharing this
+	// registry reports the distribution across all of its devices.
+	rtt := vec(prometheus.HistogramOpts{
+		Name:    "client_rtt_seconds",
+		Help:    "Smoothed RTT of each open connection, sampled every second: quic-go's estimate for QUIC, the kernel's TCP_INFO srtt for TCP.",
+		Buckets: LatencyBuckets,
+	}, "conn")
+	// surface is datagram (never resent) or stream (resent until delivered).
+	// Over TCP every message travels on the one ordered stream.
+	messages := counter(prometheus.CounterOpts{
+		Name: "client_pubsub_messages_total",
+		Help: "Pubsub messages sent or received by the client, by transport, surface, direction and topic kind.",
+	}, "surface", "direction", "kind")
+	publish := vec(prometheus.HistogramOpts{
+		Name:    "client_publish_latency_seconds",
+		Help:    "Publish-to-receive latency of stamped pubsub payloads, by transport, the surface they arrived on, topic kind, and whether uploads were running (uploads=on|off).",
+		Buckets: LatencyBuckets,
+	}, "surface", "kind", "uploads")
+	upload := vec(prometheus.HistogramOpts{
+		Name:    "client_upload_duration_seconds",
+		Help:    "Time to upload one file and read the server's verdict, by transport.",
+		Buckets: LatencyBuckets,
+	})
+	uploadBytes := counter(prometheus.CounterOpts{
+		Name: "client_upload_bytes_total",
+		Help: "Bytes of completed uploads, by transport.",
+	})
+	poll := vec(prometheus.HistogramOpts{
+		Name:    "client_poll_duration_seconds",
+		Help:    "Time to fetch /state then /config, by transport and whether uploads were running (uploads=on|off).",
+		Buckets: LatencyBuckets,
+	}, "uploads")
+	conns := prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: namespace,
+		Name:      "client_connections",
+		Help:      "Open transport connections, by transport and conn (shared, or poll/upload/pubsub for h1).",
+	}, []string{"transport", "conn"})
+	retrans := counter(prometheus.CounterOpts{
+		Name: "client_tcp_retransmits_total",
+		Help: "TCP segments the client retransmitted (TCP_INFO total_retrans), by transport and conn.",
+	}, "conn")
+	segsOut := counter(prometheus.CounterOpts{
+		Name: "client_tcp_segments_out_total",
+		Help: "TCP segments the client sent, retransmissions included (TCP_INFO segs_out), by transport and conn.",
+	}, "conn")
+	inflight := vec(prometheus.HistogramOpts{
+		Name:    "client_tcp_bytes_in_flight",
+		Help:    "Bytes sent and not yet acknowledged on each TCP connection (TCP_INFO (unacked - sacked - lost + retrans) x mss), sampled every second.",
+		Buckets: []float64{0, 1460, 2920, 5840, 11680, 23360, 46720, 93440, 186880, 373760, 747520},
+	}, "conn")
+	cwnd := vec(prometheus.HistogramOpts{
+		Name:    "client_tcp_cwnd_segments",
+		Help:    "Congestion window of each TCP connection in segments (TCP_INFO snd_cwnd), sampled every second.",
+		Buckets: []float64{1, 2, 4, 8, 10, 16, 32, 64, 128, 256},
+	}, "conn")
+	notSent := vec(prometheus.HistogramOpts{
+		Name:    "client_tcp_notsent_bytes",
+		Help:    "Bytes written to each TCP connection and not yet sent (TCP_INFO notsent_bytes), sampled every second.",
+		Buckets: []float64{0, 1460, 2920, 5840, 11680, 23360, 46720, 93440, 186880, 373760, 747520},
+	}, "conn")
+	quicLost := counter(prometheus.CounterOpts{
+		Name: "client_quic_packets_lost_total",
+		Help: "QUIC packets the client declared lost (quic-go ConnectionStats), by transport and conn.",
+	}, "conn")
+	quicSent := counter(prometheus.CounterOpts{
+		Name: "client_quic_packets_sent_total",
+		Help: "QUIC packets the client sent (quic-go ConnectionStats), by transport and conn.",
+	}, "conn")
+
+	m := &ClientMetrics{
+		Registry:          reg,
+		Transport:         transport,
+		Reconnects:        reconnects.With(t),
+		Failures:          failures.MustCurryWith(t),
+		HandshakeDuration: handshake.MustCurryWith(t),
+		RTT:               rtt.MustCurryWith(t),
+		PubSubMessages:    messages.MustCurryWith(t),
+		PublishLatency:    publish.MustCurryWith(t),
+		UploadDuration:    upload.With(t),
+		UploadBytes:       uploadBytes.With(t),
+		PollDuration:      poll.MustCurryWith(t),
+		Connections:       conns.MustCurryWith(t),
+		TCPRetransmits:    retrans.MustCurryWith(t),
+		TCPSegmentsOut:    segsOut.MustCurryWith(t),
+		TCPBytesInFlight:  inflight.MustCurryWith(t),
+		TCPCwnd:           cwnd.MustCurryWith(t),
+		TCPNotSent:        notSent.MustCurryWith(t),
+		QUICPacketsLost:   quicLost.MustCurryWith(t),
+		QUICPacketsSent:   quicSent.MustCurryWith(t),
+	}
+	register(reg, reconnects, failures, handshake, rtt, messages, publish, upload, uploadBytes, poll, conns,
+		retrans, segsOut, inflight, cwnd, notSent, quicLost, quicSent)
 	for _, role := range []string{"poll", "upload", "publish"} {
 		m.Failures.WithLabelValues(role)
 	}
 	return m
 }
+
+// Uploads label values: whether a device's uploads were running while a
+// poll or pubsub message was in flight. Used by the TCP comparison's control.
+const (
+	UploadsOn  = "on"
+	UploadsOff = "off"
+)
 
 func NewProxy() *ProxyMetrics {
 	reg := newRegistry()

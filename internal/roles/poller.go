@@ -21,6 +21,9 @@ type Poller struct {
 	Interval time.Duration
 	Logger   *slog.Logger
 	Metrics  *metrics.ClientMetrics
+	// Uploads labels each poll by whether uploads ran while it was in
+	// flight; nil means they always run.
+	Uploads UploadState
 }
 
 func (p Poller) Run(ctx context.Context) error {
@@ -77,7 +80,7 @@ func (p Poller) PollOnce(ctx context.Context) error {
 		"command_topic", cfg.CommandTopic,
 	)
 	if p.Metrics != nil {
-		p.Metrics.PollDuration.Observe(time.Since(start).Seconds())
+		p.Metrics.PollDuration.WithLabelValues(p.Uploads.label(start)).Observe(time.Since(start).Seconds())
 	}
 	return nil
 }

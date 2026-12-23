@@ -27,42 +27,92 @@ func TestNaming(t *testing.T) {
 	}
 }
 
-// A small fleet against a real server: every device connects, is counted in
-// its site, runs its workload, and is counted out again on shutdown.
-func TestFleetRunsDevicesAgainstServer(t *testing.T) {
+// startServer runs a server for transport on loopback and returns its URL and
+// metrics.
+func startServer(t *testing.T, transport string, paths tlsutil.Paths) (string, *metrics.ServerMetrics) {
+	t.Helper()
 	quiet := slog.New(slog.DiscardHandler)
-	dir := t.TempDir()
-	paths, err := tlsutil.GenerateLocal(dir, []string{"127.0.0.1", "localhost"}, time.Hour)
-	if err != nil {
-		t.Fatalf("GenerateLocal: %v", err)
-	}
 	tlsConf, err := tlsutil.LoadServerTLS(paths.Server, paths.ServerKey)
 	if err != nil {
 		t.Fatalf("LoadServerTLS: %v", err)
 	}
-	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("ListenPacket: %v", err)
+	sm := metrics.NewServer()
+	var srv interface {
+		Serve(context.Context) error
 	}
-	t.Cleanup(func() { _ = pc.Close() })
-	srv, err := server.New(server.Options{
-		PacketConn: pc, TLSConfig: tlsConf, Logger: quiet,
-		Version: "test", StartedAt: time.Now(), UploadDir: t.TempDir(),
-	})
-	if err != nil {
-		t.Fatalf("server.New: %v", err)
+	var addr string
+	if transport == metrics.TransportQUIC {
+		pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("ListenPacket: %v", err)
+		}
+		t.Cleanup(func() { _ = pc.Close() })
+		addr = pc.LocalAddr().String()
+		srv, err = server.New(server.Options{
+			PacketConn: pc, TLSConfig: tlsConf, Logger: quiet, Metrics: sm,
+			Version: "test", StartedAt: time.Now(), UploadDir: t.TempDir(),
+		})
+		if err != nil {
+			t.Fatalf("server.New: %v", err)
+		}
+	} else {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("Listen: %v", err)
+		}
+		t.Cleanup(func() { _ = ln.Close() })
+		addr = ln.Addr().String()
+		srv, err = server.NewTCP(server.TCPOptions{
+			Listener: ln, TLSConfig: tlsConf, Transport: transport, Logger: quiet, Metrics: sm,
+			Version: "test", StartedAt: time.Now(), UploadDir: t.TempDir(),
+		})
+		if err != nil {
+			t.Fatalf("server.NewTCP: %v", err)
+		}
 	}
 	srvCtx, stopSrv := context.WithCancel(context.Background())
 	srvDone := make(chan error, 1)
 	go func() { srvDone <- srv.Serve(srvCtx) }()
 	t.Cleanup(func() { stopSrv(); <-srvDone })
+	return "https://" + addr, sm
+}
 
-	cm := metrics.NewClient()
+// A small fleet against a real server, in every transport: every device
+// connects, is counted in its site, runs its workload over the transport's
+// connections, and is counted out again on shutdown.
+func TestFleetRunsDevicesAgainstServer(t *testing.T) {
+	cases := []struct {
+		transport string
+		// pubsub surface the devices receive telemetry on
+		telemetry string
+		// TCP connections each device holds: h2 shares one, h1 opens three
+		connsPerDevice map[string]float64
+	}{
+		{metrics.TransportQUIC, "datagram", nil},
+		{metrics.TransportH2, "stream", map[string]float64{"shared": 1}},
+		{metrics.TransportH1, "stream", map[string]float64{"poll": 1, "upload": 1, "pubsub": 1}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.transport, func(t *testing.T) {
+			runFleet(t, tc.transport, tc.telemetry, tc.connsPerDevice)
+		})
+	}
+}
+
+func runFleet(t *testing.T, transport, telemetrySurface string, connsPerDevice map[string]float64) {
+	quiet := slog.New(slog.DiscardHandler)
+	paths, err := tlsutil.GenerateLocal(t.TempDir(), []string{"127.0.0.1", "localhost"}, time.Hour)
+	if err != nil {
+		t.Fatalf("GenerateLocal: %v", err)
+	}
+	serverURL, sm := startServer(t, transport, paths)
+
+	const devices = 6
+	cm := metrics.NewClient(transport)
 	fm := metrics.NewFleet(cm.Registry)
 	cfg := fleet.Defaults()
-	cfg.ServerURL = "https://" + pc.LocalAddr().String()
-	cfg.CAFile = paths.CA
-	cfg.Count, cfg.SiteSize, cfg.Ramp = 6, 3, 0
+	cfg.ServerURL, cfg.CAFile, cfg.Transport = serverURL, paths.CA, transport
+	cfg.Count, cfg.SiteSize, cfg.Ramp = devices, 3, 0
 	cfg.PollInterval, cfg.UploadInterval, cfg.UploadSize = 100*time.Millisecond, 200*time.Millisecond, 4<<10
 	cfg.TelemetryInterval, cfg.CommandInterval = 50*time.Millisecond, 200*time.Millisecond
 	cfg.Logger, cfg.Metrics, cfg.Fleet = quiet, cm, fm
@@ -72,12 +122,12 @@ func TestFleetRunsDevicesAgainstServer(t *testing.T) {
 	go func() { done <- fleet.Run(ctx, cfg) }()
 
 	waitFor(t, 10*time.Second, "all devices connected and working", func() bool {
-		return testutil.ToFloat64(fm.DevicesConnected) == 6 &&
-			histCount(t, cm.Registry, "quixiot_client_poll_duration_seconds") >= 6 &&
-			histCount(t, cm.Registry, "quixiot_client_publish_latency_seconds") >= 6 &&
-			histCount(t, cm.Registry, "quixiot_client_upload_duration_seconds") >= 6 &&
-			testutil.ToFloat64(cm.PubSubMessages.WithLabelValues("datagram", "in", "telemetry")) >= 6 &&
-			testutil.ToFloat64(cm.PubSubMessages.WithLabelValues("stream", "in", "commands")) >= 6
+		return testutil.ToFloat64(fm.DevicesConnected) == devices &&
+			histCount(t, cm.Registry, "quixiot_client_poll_duration_seconds") >= devices &&
+			histCount(t, cm.Registry, "quixiot_client_publish_latency_seconds") >= devices &&
+			histCount(t, cm.Registry, "quixiot_client_upload_duration_seconds") >= devices &&
+			testutil.ToFloat64(cm.PubSubMessages.WithLabelValues(telemetrySurface, "in", "telemetry")) >= devices &&
+			testutil.ToFloat64(cm.PubSubMessages.WithLabelValues("stream", "in", "commands")) >= devices
 	})
 	for _, role := range []string{"poll", "upload", "publish"} {
 		if got := testutil.ToFloat64(cm.Failures.WithLabelValues(role)); got != 0 {
@@ -89,11 +139,27 @@ func TestFleetRunsDevicesAgainstServer(t *testing.T) {
 			t.Errorf("%s connected = %v, want 3", site, got)
 		}
 	}
-	if got := testutil.ToFloat64(fm.Devices); got != 6 {
-		t.Errorf("devices = %v, want 6", got)
+	if got := testutil.ToFloat64(fm.Devices); got != devices {
+		t.Errorf("devices = %v, want %d", got, devices)
 	}
 	if got := testutil.ToFloat64(cm.Reconnects); got != 0 {
 		t.Errorf("reconnects on a clean link = %v, want 0", got)
+	}
+	if connsPerDevice != nil {
+		var total float64
+		for conn, per := range connsPerDevice {
+			total += per * devices
+			if got := testutil.ToFloat64(cm.Connections.WithLabelValues(conn)); got != per*devices {
+				t.Errorf("client %s connections = %v, want %v", conn, got, per*devices)
+			}
+		}
+		if got := testutil.ToFloat64(sm.ConnectionsActive); got != total {
+			t.Errorf("server TCP connections = %v, want %v", got, total)
+		}
+	}
+	// Every series carries the transport.
+	if got := histCountLabelled(t, cm.Registry, "quixiot_client_poll_duration_seconds", "transport", transport); got == 0 {
+		t.Errorf("no poll durations labelled transport=%q", transport)
 	}
 
 	cancel()
@@ -110,9 +176,70 @@ func TestFleetRunsDevicesAgainstServer(t *testing.T) {
 	}
 }
 
+// With an upload cycle, uploads pause for half of it and polls and pubsub
+// messages that ran entirely in a pause are labelled uploads="off".
+func TestUploadCycleLabelsTheControlPhase(t *testing.T) {
+	quiet := slog.New(slog.DiscardHandler)
+	paths, err := tlsutil.GenerateLocal(t.TempDir(), []string{"127.0.0.1", "localhost"}, time.Hour)
+	if err != nil {
+		t.Fatalf("GenerateLocal: %v", err)
+	}
+	serverURL, _ := startServer(t, metrics.TransportH2, paths)
+	cm := metrics.NewClient(metrics.TransportH2)
+	fm := metrics.NewFleet(cm.Registry)
+	cfg := fleet.Defaults()
+	cfg.ServerURL, cfg.CAFile, cfg.Transport = serverURL, paths.CA, metrics.TransportH2
+	cfg.Count, cfg.SiteSize, cfg.Ramp = 2, 2, 0
+	cfg.PollInterval, cfg.UploadInterval, cfg.UploadSize = 40*time.Millisecond, 50*time.Millisecond, 4<<10
+	cfg.TelemetryInterval, cfg.CommandInterval = 40*time.Millisecond, 40*time.Millisecond
+	cfg.UploadCycle = 600 * time.Millisecond
+	cfg.Logger, cfg.Metrics, cfg.Fleet = quiet, cm, fm
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- fleet.Run(ctx, cfg) }()
+	waitFor(t, 10*time.Second, "polls and commands in both phases", func() bool {
+		return histCountLabelled(t, cm.Registry, "quixiot_client_poll_duration_seconds", "uploads", "off") > 0 &&
+			histCountLabelled(t, cm.Registry, "quixiot_client_poll_duration_seconds", "uploads", "on") > 0 &&
+			histCountLabelled(t, cm.Registry, "quixiot_client_publish_latency_seconds", "uploads", "off") > 0
+	})
+	cancel()
+	<-done
+}
+
+func TestUploadsOnFollowsTheWallClock(t *testing.T) {
+	cycle := time.Minute
+	base := time.Unix(1_800_000_000, 0) // a whole number of minutes
+	if base.Unix()%60 != 0 {
+		t.Fatal("base is not on a minute")
+	}
+	for _, tc := range []struct {
+		at   time.Duration
+		want bool
+	}{{0, true}, {29 * time.Second, true}, {30 * time.Second, false}, {59 * time.Second, false}, {60 * time.Second, true}} {
+		if got := fleet.UploadsOn(cycle, base.Add(tc.at)); got != tc.want {
+			t.Errorf("UploadsOn at +%v = %v, want %v", tc.at, got, tc.want)
+		}
+	}
+	if !fleet.UploadsOn(0, base.Add(45*time.Second)) {
+		t.Error("uploads off without a cycle")
+	}
+}
+
+func TestRunRejectsUnknownTransport(t *testing.T) {
+	cfg := fleet.Defaults()
+	cfg.Metrics = metrics.NewClient("")
+	cfg.Fleet = metrics.NewFleet(cfg.Metrics.Registry)
+	cfg.Transport = "sctp"
+	if err := fleet.Run(context.Background(), cfg); err == nil {
+		t.Fatal("Run: expected error for transport sctp")
+	}
+}
+
 func TestRunRejectsBadConfig(t *testing.T) {
 	cfg := fleet.Defaults()
-	cfg.Metrics = metrics.NewClient()
+	cfg.Metrics = metrics.NewClient("")
 	cfg.Fleet = metrics.NewFleet(cfg.Metrics.Registry)
 	cfg.SiteSize = 0
 	if err := fleet.Run(context.Background(), cfg); err == nil {
@@ -136,6 +263,29 @@ func histCount(t *testing.T, reg *prometheus.Registry, name string) uint64 {
 		}
 	}
 	return 0
+}
+
+// histCountLabelled counts samples in the series of name whose label has value.
+func histCountLabelled(t *testing.T, reg *prometheus.Registry, name, label, value string) uint64 {
+	t.Helper()
+	mfs, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("Gather: %v", err)
+	}
+	var n uint64
+	for _, mf := range mfs {
+		if mf.GetName() != name {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			for _, lp := range m.GetLabel() {
+				if lp.GetName() == label && lp.GetValue() == value {
+					n += m.GetHistogram().GetSampleCount()
+				}
+			}
+		}
+	}
+	return n
 }
 
 func waitFor(t *testing.T, timeout time.Duration, what string, ok func() bool) {

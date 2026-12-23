@@ -1,8 +1,10 @@
-// Package main is the quixiot HTTP/3 + WebTransport server binary.
+// Package main is the quixiot server binary.
 //
-// Phase 2 scope: flag parsing, logging, config loader, and the --gen-certs
-// subcommand that produces a local CA + server leaf for the PoC. The QUIC
-// listener itself lands in Phase 3.
+// --transport quic (the default) serves HTTP/3 and WebTransport on UDP.
+// --transport h2 or h1 serves the same endpoints over TLS on TCP, for the
+// TCP twin that measures head-of-line blocking against QUIC (see
+// internal/server/tcp.go). --netem-profile shapes the server's own egress
+// with tc netem, inside the compare containers.
 package main
 
 import (
@@ -20,10 +22,12 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
+	"quixiot/internal/client"
 	"quixiot/internal/config"
 	"quixiot/internal/logging"
 	"quixiot/internal/metrics"
-	"quixiot/internal/server"
+	"quixiot/internal/netem"
+	quixserver "quixiot/internal/server"
 	"quixiot/internal/tlsutil"
 )
 
@@ -31,6 +35,10 @@ const buildVersion = "dev"
 
 type serverConfig struct {
 	Addr             string `yaml:"addr"`
+	Transport        string `yaml:"transport"`
+	NetemProfile     string `yaml:"netem_profile"`
+	NetemSubnet      string `yaml:"netem_subnet"`
+	NetemScale       int    `yaml:"netem_scale"`
 	CertFile         string `yaml:"cert_file"`
 	KeyFile          string `yaml:"key_file"`
 	CAFile           string `yaml:"ca_file"`
@@ -46,11 +54,13 @@ type serverConfig struct {
 func defaults() serverConfig {
 	return serverConfig{
 		Addr:             ":4444",
+		Transport:        metrics.TransportQUIC,
+		NetemScale:       1,
 		CertFile:         "var/certs/server.pem",
 		KeyFile:          "var/certs/server.key",
 		CAFile:           "var/certs/ca.pem",
 		UploadDir:        "var/uploads",
-		UploadMaxBytes:   server.DefaultUploadMaxBytes,
+		UploadMaxBytes:   quixserver.DefaultUploadMaxBytes,
 		MetricsPlainAddr: "127.0.0.1:9103",
 		LogLevel:         "info",
 		LogMaxBytes:      logging.DefaultFileMaxBytes,
@@ -71,6 +81,10 @@ func run(args []string) error {
 
 	cfgPath := fs.String("config", "", "YAML config file (optional)")
 	addr := fs.String("addr", def.Addr, "listen address (host:port)")
+	transport := fs.String("transport", def.Transport, "transport: quic (HTTP/3 on UDP), h2 or h1 (TLS on TCP)")
+	netemProfile := fs.String("netem-profile", def.NetemProfile, "shape this host's egress (the to_client direction) with tc netem using this proxy profile (Linux, needs NET_ADMIN)")
+	netemSubnet := fs.String("netem-subnet", def.NetemSubnet, "with --netem-profile: shape the interface whose address is in this CIDR")
+	netemScale := fs.Int("netem-scale", def.NetemScale, "with --netem-profile: devices sharing the interface; netem's rate is the profile's per-device bandwidth times this")
 	certFile := fs.String("cert-file", def.CertFile, "server leaf certificate PEM")
 	keyFile := fs.String("key-file", def.KeyFile, "server leaf private key PEM")
 	caFile := fs.String("ca-file", def.CAFile, "CA certificate PEM path")
@@ -100,6 +114,14 @@ func run(args []string) error {
 		switch f.Name {
 		case "addr":
 			cfg.Addr = *addr
+		case "transport":
+			cfg.Transport = *transport
+		case "netem-profile":
+			cfg.NetemProfile = *netemProfile
+		case "netem-subnet":
+			cfg.NetemSubnet = *netemSubnet
+		case "netem-scale":
+			cfg.NetemScale = *netemScale
 		case "cert-file":
 			cfg.CertFile = *certFile
 		case "key-file":
@@ -152,40 +174,88 @@ func run(args []string) error {
 		return nil
 	}
 
+	transportName, err := client.ParseTransport(cfg.Transport)
+	if err != nil {
+		return fmt.Errorf("server: %w", err)
+	}
 	tlsConf, err := tlsutil.LoadServerTLS(cfg.CertFile, cfg.KeyFile)
 	if err != nil {
 		return err
 	}
-	pc, err := net.ListenPacket("udp", cfg.Addr)
-	if err != nil {
-		return fmt.Errorf("server: listen %s: %w", cfg.Addr, err)
-	}
-	defer pc.Close()
-
-	serverMetrics := metrics.NewServer()
-	srv, err := server.New(server.Options{
-		PacketConn:     pc,
-		TLSConfig:      tlsConf,
-		Logger:         log,
-		Version:        buildVersion,
-		UploadDir:      cfg.UploadDir,
-		UploadMaxBytes: cfg.UploadMaxBytes,
-		Metrics:        serverMetrics,
-	})
-	if err != nil {
-		return err
-	}
-	defer srv.Close()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	serverMetrics := metrics.NewServer()
+	// Shape before listening: the GSO cap netem needs only reaches sockets
+	// created after it.
+	if cfg.NetemProfile != "" {
+		undo, err := netem.ApplyProfile(ctx, netem.ProfileOptions{
+			Profile: cfg.NetemProfile, Subnet: cfg.NetemSubnet, Scale: cfg.NetemScale,
+			Direction: netem.ToClient, Transport: transportName,
+			Registry: serverMetrics.Registry, Logger: log,
+		})
+		if err != nil {
+			return err
+		}
+		defer undo()
+	}
+
+	type server interface {
+		Serve(context.Context) error
+		Close() error
+	}
+	var srv server
+	var listenAddr string
+	if transportName == metrics.TransportQUIC {
+		pc, err := net.ListenPacket("udp", cfg.Addr)
+		if err != nil {
+			return fmt.Errorf("server: listen %s: %w", cfg.Addr, err)
+		}
+		defer pc.Close()
+		listenAddr = pc.LocalAddr().String()
+		srv, err = quixserver.New(quixserver.Options{
+			PacketConn:     pc,
+			TLSConfig:      tlsConf,
+			Logger:         log,
+			Version:        buildVersion,
+			UploadDir:      cfg.UploadDir,
+			UploadMaxBytes: cfg.UploadMaxBytes,
+			Metrics:        serverMetrics,
+		})
+		if err != nil {
+			return err
+		}
+	} else {
+		ln, err := net.Listen("tcp", cfg.Addr)
+		if err != nil {
+			return fmt.Errorf("server: listen %s: %w", cfg.Addr, err)
+		}
+		defer ln.Close()
+		listenAddr = ln.Addr().String()
+		srv, err = quixserver.NewTCP(quixserver.TCPOptions{
+			Listener:       ln,
+			TLSConfig:      tlsConf,
+			Transport:      transportName,
+			Logger:         log,
+			Version:        buildVersion,
+			UploadDir:      cfg.UploadDir,
+			UploadMaxBytes: cfg.UploadMaxBytes,
+			Metrics:        serverMetrics,
+		})
+		if err != nil {
+			return err
+		}
+	}
+	defer srv.Close()
 
 	if err := servePlainMetrics(ctx, cfg.MetricsPlainAddr, serverMetrics.Registry, log); err != nil {
 		return err
 	}
 
 	log.Info("server listening",
-		"addr", pc.LocalAddr().String(),
+		"addr", listenAddr,
+		"transport", transportName,
 		"cert_file", cfg.CertFile,
 		"key_file", cfg.KeyFile,
 		"upload_dir", cfg.UploadDir,

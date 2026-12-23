@@ -97,8 +97,8 @@
       "description": "Devices holding a QUIC connection right now, as the fleet sees it (`quixiot_fleet_devices_connected`), out of the fleet's size.",
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
-        {"refId": "A", "expr": "sum(quixiot_fleet_devices_connected)", "legendFormat": "connected"},
-        {"refId": "B", "expr": "sum(quixiot_fleet_devices)", "legendFormat": "fleet size"}
+        {"refId": "A", "expr": "sum(quixiot_fleet_devices_connected{job=\"quixiot-fleet\"})", "legendFormat": "connected"},
+        {"refId": "B", "expr": "sum(quixiot_fleet_devices{job=\"quixiot-fleet\"})", "legendFormat": "fleet size"}
       ],
       "fieldConfig": {"defaults": {"unit": "none", "color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}]}}},
       "options": {
@@ -116,7 +116,7 @@
       "title": "Connections",
       "description": "QUIC connections the server has open (`quixiot_server_connections_active`). One per device: polls, uploads and pubsub all share it.",
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
-      "targets": [{"refId": "A", "expr": "sum(quixiot_server_connections_active)", "legendFormat": ""}],
+      "targets": [{"refId": "A", "expr": "sum(quixiot_server_connections_active{job=\"quixiot-server\"})", "legendFormat": ""}],
       "fieldConfig": {"defaults": {"unit": "none", "color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}]}}},
       "options": {
         "colorMode": "value",
@@ -133,7 +133,7 @@
       "title": "Reconnects",
       "description": "QUIC connections rebuilt after the previous one closed, across the whole fleet. On every profile this should stay at 0.",
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
-      "targets": [{"refId": "A", "expr": "sum(increase(quixiot_client_reconnects_total[$__range])) or vector(0)", "legendFormat": ""}],
+      "targets": [{"refId": "A", "expr": "sum(increase(quixiot_client_reconnects_total{job=\"quixiot-fleet\"}[$__range])) or vector(0)", "legendFormat": ""}],
       "fieldConfig": {
         "defaults": {
           "unit": "none",
@@ -190,7 +190,7 @@
       "title": "Poll time, p99",
       "description": "99th percentile of how long a state poll took, measured by the devices, across the whole fleet.",
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
-      "targets": [{"refId": "A", "expr": "histogram_quantile(0.99, sum by (le) (rate(quixiot_client_poll_duration_seconds_bucket[1m])))", "legendFormat": ""}],
+      "targets": [{"refId": "A", "expr": "histogram_quantile(0.99, sum by (le) (rate(quixiot_client_poll_duration_seconds_bucket{job=\"quixiot-fleet\"}[1m])))", "legendFormat": ""}],
       "fieldConfig": {
         "defaults": {
           "unit": "s",
@@ -217,7 +217,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(rate(quixiot_client_pubsub_messages_total{surface=\"datagram\", direction=\"in\", kind=\"telemetry\"}[1m])) / sum(rate(quixiot_client_pubsub_messages_total{surface=\"datagram\", direction=\"out\", kind=\"telemetry\"}[1m]))",
+          "expr": "sum(rate(quixiot_client_pubsub_messages_total{job=\"quixiot-fleet\", surface=\"datagram\", direction=\"in\", kind=\"telemetry\"}[1m])) / sum(rate(quixiot_client_pubsub_messages_total{job=\"quixiot-fleet\", surface=\"datagram\", direction=\"out\", kind=\"telemetry\"}[1m]))",
           "legendFormat": ""
         }
       ],
@@ -347,7 +347,7 @@
         {
           "refId": "cli",
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sum(quixiot_fleet_devices_connected)",
+          "expr": "sum(quixiot_fleet_devices_connected{job=\"quixiot-fleet\"})",
           "legendFormat": "devices_connected",
           "instant": true,
           "range": false
@@ -355,7 +355,7 @@
         {
           "refId": "dev",
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sum(quixiot_fleet_devices)",
+          "expr": "sum(quixiot_fleet_devices{job=\"quixiot-fleet\"})",
           "legendFormat": "devices",
           "instant": true,
           "range": false
@@ -363,7 +363,7 @@
         {
           "refId": "sit",
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "count(quixiot_fleet_site_connected)",
+          "expr": "count(quixiot_fleet_site_connected{job=\"quixiot-fleet\"})",
           "legendFormat": "sites",
           "instant": true,
           "range": false
@@ -371,7 +371,7 @@
         {
           "refId": "rtt",
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "histogram_quantile(0.5, sum by (le) (rate(quixiot_client_rtt_seconds_bucket[1m])))",
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(quixiot_client_rtt_seconds_bucket{job=\"quixiot-fleet\"}[1m])))",
           "legendFormat": "client_rtt_p50_seconds",
           "instant": true,
           "range": false
@@ -379,7 +379,7 @@
         {
           "refId": "rec",
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sum(increase(quixiot_client_reconnects_total[$__range])) or vector(0)",
+          "expr": "sum(increase(quixiot_client_reconnects_total{job=\"quixiot-fleet\"}[$__range])) or vector(0)",
           "legendFormat": "client_reconnects",
           "instant": true,
           "range": false
@@ -387,7 +387,7 @@
         {
           "refId": "con",
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sum(quixiot_server_connections_active)",
+          "expr": "sum(quixiot_server_connections_active{job=\"quixiot-server\"})",
           "legendFormat": "server_conns",
           "instant": true,
           "range": false
@@ -395,7 +395,7 @@
         {
           "refId": "sub",
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sum(quixiot_server_pubsub_subscribers)",
+          "expr": "sum(quixiot_server_pubsub_subscribers{job=\"quixiot-server\"})",
           "legendFormat": "server_subs",
           "instant": true,
           "range": false
@@ -403,7 +403,7 @@
         {
           "refId": "pol",
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sum(rate(quixiot_client_poll_duration_seconds_count[1m]))",
+          "expr": "sum(rate(quixiot_client_poll_duration_seconds_count{job=\"quixiot-fleet\"}[1m]))",
           "legendFormat": "poll_rps",
           "instant": true,
           "range": false
@@ -411,7 +411,7 @@
         {
           "refId": "p99",
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(quixiot_client_poll_duration_seconds_bucket[1m])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(quixiot_client_poll_duration_seconds_bucket{job=\"quixiot-fleet\"}[1m])))",
           "legendFormat": "poll_p99_seconds",
           "instant": true,
           "range": false
@@ -419,7 +419,7 @@
         {
           "refId": "upl",
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sum(rate(quixiot_server_bytes_total{surface=\"h3\", direction=\"in\"}[1m]))",
+          "expr": "sum(rate(quixiot_server_bytes_total{job=\"quixiot-server\", surface=\"h3\", direction=\"in\"}[1m]))",
           "legendFormat": "upload_bytes_per_second",
           "instant": true,
           "range": false
@@ -427,7 +427,7 @@
         {
           "refId": "msg",
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sum(rate(quixiot_client_pubsub_messages_total{direction=\"out\"}[1m]))",
+          "expr": "sum(rate(quixiot_client_pubsub_messages_total{job=\"quixiot-fleet\", direction=\"out\"}[1m]))",
           "legendFormat": "pubsub_msgs_pps",
           "instant": true,
           "range": false
@@ -435,7 +435,7 @@
         {
           "refId": "pbs",
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sum(rate(quixiot_server_bytes_total{surface=~\"wt_.*\"}[1m]))",
+          "expr": "sum(rate(quixiot_server_bytes_total{job=\"quixiot-server\", surface=~\"wt_.*\"}[1m]))",
           "legendFormat": "pubsub_bytes_per_second",
           "instant": true,
           "range": false
@@ -1828,7 +1828,7 @@
       "title": "Devices connected, by site",
       "description": "Connected devices at each site (`quixiot_fleet_site_connected`), stacked. The top of the stack is the whole fleet.",
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
-      "targets": [{"refId": "A", "expr": "sum by (site) (quixiot_fleet_site_connected)", "legendFormat": "{{site}}"}],
+      "targets": [{"refId": "A", "expr": "sum by (site) (quixiot_fleet_site_connected{job=\"quixiot-fleet\"})", "legendFormat": "{{site}}"}],
       "fieldConfig": {
         "defaults": {
           "unit": "short",
@@ -1847,7 +1847,7 @@
       "title": "Round trip, every device",
       "description": "Each device's smoothed round-trip time, sampled once a second (`quixiot_client_rtt_seconds`). Lost packets don't show here: this is the path's delay, which the proxy sets.",
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
-      "targets": [{"refId": "A", "expr": "sum by (le) (rate(quixiot_client_rtt_seconds_bucket[$__rate_interval]))", "legendFormat": "{{le}}", "format": "heatmap"}],
+      "targets": [{"refId": "A", "expr": "sum by (le) (rate(quixiot_client_rtt_seconds_bucket{job=\"quixiot-fleet\"}[$__rate_interval]))", "legendFormat": "{{le}}", "format": "heatmap"}],
       "options": {
         "calculate": false,
         "yAxis": {"unit": "s", "axisPlacement": "left"},
@@ -1867,8 +1867,8 @@
       "description": "New QUIC connections per second across the fleet. Handshakes rise once while the fleet ramps up; reconnects are handshakes after a connection was lost, and should stay at zero.",
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
-        {"refId": "A", "expr": "sum(rate(quixiot_client_handshake_duration_seconds_count[$__rate_interval]))", "legendFormat": "handshakes"},
-        {"refId": "B", "expr": "sum(rate(quixiot_client_reconnects_total[$__rate_interval]))", "legendFormat": "reconnects"}
+        {"refId": "A", "expr": "sum(rate(quixiot_client_handshake_duration_seconds_count{job=\"quixiot-fleet\"}[$__rate_interval]))", "legendFormat": "handshakes"},
+        {"refId": "B", "expr": "sum(rate(quixiot_client_reconnects_total{job=\"quixiot-fleet\"}[$__rate_interval]))", "legendFormat": "reconnects"}
       ],
       "fieldConfig": {
         "defaults": {
@@ -1902,7 +1902,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (le) (rate(quixiot_client_poll_duration_seconds_bucket[$__rate_interval]))",
+          "expr": "sum by (le) (rate(quixiot_client_poll_duration_seconds_bucket{job=\"quixiot-fleet\"}[$__rate_interval]))",
           "legendFormat": "{{le}}",
           "format": "heatmap"
         }
@@ -1928,22 +1928,22 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.5, sum by (le) (rate(quixiot_client_poll_duration_seconds_bucket[$__rate_interval])))",
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(quixiot_client_poll_duration_seconds_bucket{job=\"quixiot-fleet\"}[$__rate_interval])))",
           "legendFormat": "poll p50"
         },
         {
           "refId": "B",
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(quixiot_client_poll_duration_seconds_bucket[$__rate_interval])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(quixiot_client_poll_duration_seconds_bucket{job=\"quixiot-fleet\"}[$__rate_interval])))",
           "legendFormat": "poll p99"
         },
         {
           "refId": "C",
-          "expr": "histogram_quantile(0.5, sum by (le) (rate(quixiot_client_upload_duration_seconds_bucket[$__rate_interval])))",
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(quixiot_client_upload_duration_seconds_bucket{job=\"quixiot-fleet\"}[$__rate_interval])))",
           "legendFormat": "upload p50"
         },
         {
           "refId": "D",
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(quixiot_client_upload_duration_seconds_bucket[$__rate_interval])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(quixiot_client_upload_duration_seconds_bucket{job=\"quixiot-fleet\"}[$__rate_interval])))",
           "legendFormat": "upload p99"
         }
       ],
@@ -1966,9 +1966,9 @@
       "description": "Polls and uploads the devices completed, and the failures they counted (`quixiot_client_failures_total`).",
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
-        {"refId": "A", "expr": "sum(rate(quixiot_client_poll_duration_seconds_count[$__rate_interval]))", "legendFormat": "polls"},
-        {"refId": "B", "expr": "sum(rate(quixiot_client_upload_duration_seconds_count[$__rate_interval]))", "legendFormat": "uploads"},
-        {"refId": "C", "expr": "sum by (role) (rate(quixiot_client_failures_total[$__rate_interval]))", "legendFormat": "{{role}} failures"}
+        {"refId": "A", "expr": "sum(rate(quixiot_client_poll_duration_seconds_count{job=\"quixiot-fleet\"}[$__rate_interval]))", "legendFormat": "polls"},
+        {"refId": "B", "expr": "sum(rate(quixiot_client_upload_duration_seconds_count{job=\"quixiot-fleet\"}[$__rate_interval]))", "legendFormat": "uploads"},
+        {"refId": "C", "expr": "sum by (role) (rate(quixiot_client_failures_total{job=\"quixiot-fleet\"}[$__rate_interval]))", "legendFormat": "{{role}} failures"}
       ],
       "fieldConfig": {
         "defaults": {
@@ -1988,7 +1988,7 @@
       "title": "Upload throughput",
       "description": "Upload bytes the server received over HTTP/3, for the whole fleet.",
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
-      "targets": [{"refId": "A", "expr": "sum(rate(quixiot_server_bytes_total{surface=\"h3\", direction=\"in\"}[$__rate_interval]))", "legendFormat": "uploads"}],
+      "targets": [{"refId": "A", "expr": "sum(rate(quixiot_server_bytes_total{job=\"quixiot-server\", surface=\"h3\", direction=\"in\"}[$__rate_interval]))", "legendFormat": "uploads"}],
       "fieldConfig": {
         "defaults": {
           "unit": "Bps",
@@ -2010,12 +2010,12 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.5, sum by (path, le) (rate(quixiot_server_http_request_duration_seconds_bucket[$__rate_interval])))",
+          "expr": "histogram_quantile(0.5, sum by (path, le) (rate(quixiot_server_http_request_duration_seconds_bucket{job=\"quixiot-server\"}[$__rate_interval])))",
           "legendFormat": "p50 {{path}}"
         },
         {
           "refId": "B",
-          "expr": "histogram_quantile(0.99, sum by (path, le) (rate(quixiot_server_http_request_duration_seconds_bucket[$__rate_interval])))",
+          "expr": "histogram_quantile(0.99, sum by (path, le) (rate(quixiot_server_http_request_duration_seconds_bucket{job=\"quixiot-server\"}[$__rate_interval])))",
           "legendFormat": "p99 {{path}}"
         }
       ],
@@ -2051,7 +2051,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (surface) (rate(quixiot_client_pubsub_messages_total{direction=\"in\", kind=~\"telemetry|commands\"}[$__rate_interval])) / sum by (surface) (rate(quixiot_client_pubsub_messages_total{direction=\"out\", kind=~\"telemetry|commands\"}[$__rate_interval]))",
+          "expr": "sum by (surface) (rate(quixiot_client_pubsub_messages_total{job=\"quixiot-fleet\", direction=\"in\", kind=~\"telemetry|commands\"}[$__rate_interval])) / sum by (surface) (rate(quixiot_client_pubsub_messages_total{job=\"quixiot-fleet\", direction=\"out\", kind=~\"telemetry|commands\"}[$__rate_interval]))",
           "legendFormat": "{{surface}}"
         },
         {
@@ -2090,12 +2090,12 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.5, sum by (surface, le) (rate(quixiot_client_publish_latency_seconds_bucket[$__rate_interval])))",
+          "expr": "histogram_quantile(0.5, sum by (surface, le) (rate(quixiot_client_publish_latency_seconds_bucket{job=\"quixiot-fleet\"}[$__rate_interval])))",
           "legendFormat": "p50 {{surface}}"
         },
         {
           "refId": "B",
-          "expr": "histogram_quantile(0.95, sum by (surface, le) (rate(quixiot_client_publish_latency_seconds_bucket[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (surface, le) (rate(quixiot_client_publish_latency_seconds_bucket{job=\"quixiot-fleet\"}[$__rate_interval])))",
           "legendFormat": "p95 {{surface}}"
         }
       ],
@@ -2120,7 +2120,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (surface, direction) (rate(quixiot_client_pubsub_messages_total[$__rate_interval]))",
+          "expr": "sum by (surface, direction) (rate(quixiot_client_pubsub_messages_total{job=\"quixiot-fleet\"}[$__rate_interval]))",
           "legendFormat": "{{surface}} {{direction}}"
         }
       ],
@@ -2145,7 +2145,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (surface, kind, reason) (rate(quixiot_server_pubsub_drops_total[$__rate_interval]))",
+          "expr": "sum by (surface, kind, reason) (rate(quixiot_server_pubsub_drops_total{job=\"quixiot-server\"}[$__rate_interval]))",
           "legendFormat": "{{surface}} {{kind}} {{reason}}"
         }
       ],
@@ -2171,7 +2171,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (surface, direction) (rate(quixiot_server_bytes_total{surface=~\"wt_.*\"}[$__rate_interval]))",
+          "expr": "sum by (surface, direction) (rate(quixiot_server_bytes_total{job=\"quixiot-server\", surface=~\"wt_.*\"}[$__rate_interval]))",
           "legendFormat": "{{surface}} {{direction}}"
         }
       ],
