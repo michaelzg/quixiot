@@ -79,7 +79,7 @@ func Defaults() Config {
 		TelemetryInterval: 2 * time.Second,
 		CommandInterval:   7 * time.Second,
 		PayloadSize:       256,
-		RequestTimeout:    30 * time.Second,
+		RequestTimeout:    time.Minute, // under 15% loss the slowest 1% of uploads take about 27 s
 		RetryMin:          time.Second,
 		RetryMax:          30 * time.Second,
 	}

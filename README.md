@@ -130,7 +130,7 @@ Lossy profiles are meant to lose packets, so loss alone is never a problem.
 [`deploy/prometheus-rules.yml`](deploy/prometheus-rules.yml) says what is:
 
 - **DevicesOffline**: the server has pubsub sessions for fewer than 90% of the fleet for 2 minutes. This is counted at the server, because a device can believe it is connected after its session has died.
-- **WorkFailing**: more than 10% of polls, uploads or published messages fail for a minute. A request that gets no answer within `--request-timeout` (30 s) counts as failed.
+- **WorkFailing**: more than 10% of polls, uploads or published messages fail for a minute. A request that gets no answer within `--request-timeout` (60 s) counts as failed.
 
 Firing alerts appear at the top of the live page, in `make status`, and at
 <http://127.0.0.1:9090/alerts>.
