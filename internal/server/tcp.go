@@ -71,7 +71,7 @@ func NewTCP(opts TCPOptions) (*TCPServer, error) {
 		return nil, err
 	}
 	s := &TCPServer{app: a, ln: opts.Listener}
-	mux := a.mux(opts.UploadDir, opts.UploadMaxBytes)
+	mux := a.mux()
 	if opts.Transport == metrics.TransportH2 {
 		mux.HandleFunc("POST /pubsub", s.handlePubSub) // a full-duplex stream on the shared connection
 	} else {

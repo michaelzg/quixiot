@@ -17,6 +17,15 @@ import (
 	"quixiot/internal/upload"
 )
 
+func openStore(t testing.TB, dir string, maxBytes int64) *upload.Store {
+	t.Helper()
+	s, _, err := upload.OpenStore(dir, maxBytes)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	return s
+}
+
 func TestHandlerStoresUploadAndHashesBody(t *testing.T) {
 	dir := t.TempDir()
 	body := []byte("hello over http3")
@@ -25,7 +34,7 @@ func TestHandlerStoresUploadAndHashesBody(t *testing.T) {
 	rec := httptest.NewRecorder()
 
 	h := upload.Handler{
-		Dir:    dir,
+		Store:  openStore(t, dir, 0),
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	h.ServeHTTP(rec, req)
@@ -60,7 +69,7 @@ func TestHandlerRejectsPathSeparators(t *testing.T) {
 	req.SetPathValue("name", "../secret")
 	rec := httptest.NewRecorder()
 
-	h := upload.Handler{Dir: t.TempDir()}
+	h := upload.Handler{Store: openStore(t, t.TempDir(), 0)}
 	h.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusBadRequest {
@@ -90,9 +99,8 @@ func TestHandlerPrunesOldUploadsToStorageCap(t *testing.T) {
 	req.SetPathValue("name", "current.bin")
 	rec := httptest.NewRecorder()
 	h := upload.Handler{
-		Dir:             dir,
-		Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
-		MaxStorageBytes: 12,
+		Store:  openStore(t, dir, 12),
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	h.ServeHTTP(rec, req)
 
@@ -114,7 +122,7 @@ func TestHandlerRejectsUploadLargerThanStorageCap(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/files/too-big.bin", bytes.NewReader([]byte("12345")))
 	req.SetPathValue("name", "too-big.bin")
 	rec := httptest.NewRecorder()
-	h := upload.Handler{Dir: dir, MaxStorageBytes: 4}
+	h := upload.Handler{Store: openStore(t, dir, 4)}
 	h.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusRequestEntityTooLarge {

@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -67,6 +66,7 @@ type Server struct {
 type app struct {
 	broker    *broker.Broker
 	metrics   *metrics.ServerMetrics
+	uploads   *upload.Store
 	logger    *slog.Logger
 	version   string
 	startedAt time.Time
@@ -102,7 +102,7 @@ func New(opts Options) (*Server, error) {
 	}
 	log := a.logger
 	s := &Server{app: a, packetConn: opts.PacketConn}
-	mux := a.mux(opts.UploadDir, opts.UploadMaxBytes)
+	mux := a.mux()
 	mux.HandleFunc("CONNECT /pubsub", s.handlePubSub)
 
 	s.transport = &quic.Transport{Conn: opts.PacketConn}
@@ -162,18 +162,16 @@ func newApp(log *slog.Logger, version string, startedAt time.Time, uploadDir str
 	if uploadMaxBytes == 0 {
 		uploadMaxBytes = DefaultUploadMaxBytes
 	}
-	if err := os.MkdirAll(uploadDir, 0o755); err != nil {
-		return nil, fmt.Errorf("server: create upload dir: %w", err)
+	uploads, evicted, err := upload.OpenStore(uploadDir, uploadMaxBytes)
+	if err != nil {
+		return nil, fmt.Errorf("server: %w", err)
 	}
-	if pruned, err := upload.PruneDir(uploadDir, uploadMaxBytes, ""); err != nil {
-		return nil, fmt.Errorf("server: prune upload dir: %w", err)
-	} else if pruned.RemovedFiles > 0 {
-		log.Warn("pruned upload storage at startup",
+	if evicted.Files > 0 {
+		log.Warn("evicted old uploads at startup",
 			"dir", uploadDir,
-			"max_bytes", pruned.MaxBytes,
-			"remaining_bytes", pruned.RemainingBytes,
-			"removed_files", pruned.RemovedFiles,
-			"removed_bytes", pruned.RemovedBytes,
+			"max_bytes", uploadMaxBytes,
+			"removed_files", evicted.Files,
+			"removed_bytes", evicted.Bytes,
 		)
 	}
 	if version == "" {
@@ -185,6 +183,7 @@ func newApp(log *slog.Logger, version string, startedAt time.Time, uploadDir str
 	return &app{
 		broker:    broker.New(log, m),
 		metrics:   m,
+		uploads:   uploads,
 		logger:    log,
 		version:   version,
 		startedAt: startedAt,
@@ -193,20 +192,13 @@ func newApp(log *slog.Logger, version string, startedAt time.Time, uploadDir str
 }
 
 // mux routes the polls, uploads and metrics. Each server adds its own pubsub route.
-func (a *app) mux(uploadDir string, uploadMaxBytes int64) *http.ServeMux {
-	if uploadDir == "" {
-		uploadDir = "var/uploads"
-	}
-	if uploadMaxBytes == 0 {
-		uploadMaxBytes = DefaultUploadMaxBytes
-	}
+func (a *app) mux() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /state", a.handleState)
 	mux.HandleFunc("GET /config/{clientID}", a.handleConfig)
 	mux.Handle("POST /files/{name}", upload.Handler{
-		Dir:             uploadDir,
-		Logger:          a.logger,
-		MaxStorageBytes: uploadMaxBytes,
+		Store:  a.uploads,
+		Logger: a.logger,
 		OnStored: func(resp upload.Response) {
 			if a.metrics == nil {
 				return

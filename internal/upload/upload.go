@@ -10,17 +10,15 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 )
 
+// Handler stores each uploaded body in Store and answers with its SHA-256.
 type Handler struct {
-	Dir             string
-	Logger          *slog.Logger
-	MaxStorageBytes int64
-	OnStored        func(Response)
+	Store    *Store
+	Logger   *slog.Logger
+	OnStored func(Response)
 }
 
 type Response struct {
@@ -30,12 +28,13 @@ type Response struct {
 }
 
 func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if h.Dir == "" {
+	if h.Store == nil {
 		http.Error(w, "upload directory not configured", http.StatusInternalServerError)
 		return
 	}
-	if h.MaxStorageBytes > 0 && r.ContentLength > h.MaxStorageBytes {
-		http.Error(w, fmt.Sprintf("upload exceeds storage cap of %d bytes", h.MaxStorageBytes), http.StatusRequestEntityTooLarge)
+	maxBytes := h.Store.MaxBytes()
+	if maxBytes > 0 && r.ContentLength > maxBytes {
+		http.Error(w, fmt.Sprintf("upload exceeds storage cap of %d bytes", maxBytes), http.StatusRequestEntityTooLarge)
 		return
 	}
 
@@ -44,19 +43,9 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if err := os.MkdirAll(h.Dir, 0o755); err != nil {
-		http.Error(w, fmt.Sprintf("create upload dir: %v", err), http.StatusInternalServerError)
-		return
-	}
 
 	start := time.Now()
-	target := filepath.Join(h.Dir, name)
-	tmpDir := filepath.Join(h.Dir, ".tmp")
-	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
-		http.Error(w, fmt.Sprintf("create upload temp dir: %v", err), http.StatusInternalServerError)
-		return
-	}
-	tmp, err := os.CreateTemp(tmpDir, name+".*")
+	tmp, err := h.Store.createTemp(name)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("create temp file: %v", err), http.StatusInternalServerError)
 		return
@@ -72,14 +61,14 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	hasher := sha256.New()
 	body := r.Body
-	if h.MaxStorageBytes > 0 {
-		body = http.MaxBytesReader(w, r.Body, h.MaxStorageBytes)
+	if maxBytes > 0 {
+		body = http.MaxBytesReader(w, r.Body, maxBytes)
 	}
 	written, err := io.Copy(io.MultiWriter(tmp, hasher), body)
 	if err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
-			http.Error(w, fmt.Sprintf("upload exceeds storage cap of %d bytes", h.MaxStorageBytes), http.StatusRequestEntityTooLarge)
+			http.Error(w, fmt.Sprintf("upload exceeds storage cap of %d bytes", maxBytes), http.StatusRequestEntityTooLarge)
 			return
 		}
 		http.Error(w, fmt.Sprintf("stream upload body: %v", err), http.StatusBadRequest)
@@ -89,27 +78,18 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("close temp file: %v", err), http.StatusInternalServerError)
 		return
 	}
-	if err := os.Rename(tmpPath, target); err != nil {
-		http.Error(w, fmt.Sprintf("persist upload: %v", err), http.StatusInternalServerError)
+	evicted, err := h.Store.commit(tmpPath, name, written)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	cleanupTemp = false
-
-	if h.MaxStorageBytes > 0 {
-		pruned, err := PruneDir(h.Dir, h.MaxStorageBytes, target)
-		if err != nil {
-			http.Error(w, fmt.Sprintf("prune upload storage: %v", err), http.StatusInternalServerError)
-			return
-		}
-		if pruned.RemovedFiles > 0 {
-			h.logger().Debug("pruned upload storage",
-				"dir", h.Dir,
-				"max_bytes", pruned.MaxBytes,
-				"remaining_bytes", pruned.RemainingBytes,
-				"removed_files", pruned.RemovedFiles,
-				"removed_bytes", pruned.RemovedBytes,
-			)
-		}
+	if evicted.Files > 0 {
+		h.logger().Debug("evicted old uploads",
+			"max_bytes", maxBytes,
+			"removed_files", evicted.Files,
+			"removed_bytes", evicted.Bytes,
+		)
 	}
 
 	resp := Response{
@@ -120,7 +100,6 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if log := h.logger(); log != nil {
 		log.Debug("stored upload",
 			"name", name,
-			"path", target,
 			"bytes", resp.Bytes,
 			"sha256", resp.SHA256,
 			"duration_ms", resp.DurationMillis,
@@ -169,82 +148,6 @@ func sanitizeFilename(name string) (string, error) {
 		return "", fmt.Errorf("upload name %q has no safe filename content", name)
 	}
 	return safe, nil
-}
-
-type PruneResult struct {
-	MaxBytes       int64
-	RemainingBytes int64
-	RemovedFiles   int
-	RemovedBytes   int64
-}
-
-// PruneDir deletes the oldest regular files in dir until total size is under
-// maxBytes. keepPath is preserved so the upload that just completed remains
-// available even when old files must be evicted.
-func PruneDir(dir string, maxBytes int64, keepPath string) (PruneResult, error) {
-	result := PruneResult{MaxBytes: maxBytes}
-	if maxBytes <= 0 {
-		return result, nil
-	}
-
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return result, fmt.Errorf("read upload dir: %w", err)
-	}
-
-	type uploadFile struct {
-		path    string
-		size    int64
-		modTime time.Time
-	}
-	files := make([]uploadFile, 0, len(entries))
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		info, err := entry.Info()
-		if err != nil {
-			if os.IsNotExist(err) {
-				continue
-			}
-			return result, fmt.Errorf("stat upload file %s: %w", entry.Name(), err)
-		}
-		if !info.Mode().IsRegular() {
-			continue
-		}
-		path := filepath.Join(dir, entry.Name())
-		result.RemainingBytes += info.Size()
-		files = append(files, uploadFile{path: path, size: info.Size(), modTime: info.ModTime()})
-	}
-	if result.RemainingBytes <= maxBytes {
-		return result, nil
-	}
-
-	keepPath = filepath.Clean(keepPath)
-	sort.Slice(files, func(i, j int) bool {
-		if files[i].modTime.Equal(files[j].modTime) {
-			return files[i].path < files[j].path
-		}
-		return files[i].modTime.Before(files[j].modTime)
-	})
-	for _, file := range files {
-		if result.RemainingBytes <= maxBytes {
-			break
-		}
-		if filepath.Clean(file.path) == keepPath {
-			continue
-		}
-		if err := os.Remove(file.path); err != nil && !os.IsNotExist(err) {
-			return result, fmt.Errorf("remove upload file %s: %w", filepath.Base(file.path), err)
-		}
-		result.RemainingBytes -= file.size
-		result.RemovedBytes += file.size
-		result.RemovedFiles++
-	}
-	if result.RemainingBytes > maxBytes {
-		return result, fmt.Errorf("upload storage remains over cap: remaining=%d max=%d", result.RemainingBytes, maxBytes)
-	}
-	return result, nil
 }
 
 func (h Handler) logger() *slog.Logger {
