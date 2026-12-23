@@ -166,6 +166,10 @@ func (sc *sharedConn) isClosed() bool {
 	}
 }
 
+// close ends the connection and its sessions. It must not take the client's
+// sharedMu: getSharedConn holds that while it dials, and a dial that fails
+// after the handshake closes its connection from there, so locking here would
+// hang the client for good. getSharedConn drops a closed connection itself.
 func (sc *sharedConn) close() error {
 	var closeErr error
 	sc.closeOnce.Do(func() {
@@ -179,12 +183,6 @@ func (sc *sharedConn) close() error {
 		if err := sc.raw.CloseWithError(0, ""); err != nil && closeErr == nil {
 			closeErr = err
 		}
-
-		sc.client.sharedMu.Lock()
-		if sc.client.shared == sc {
-			sc.client.shared = nil
-		}
-		sc.client.sharedMu.Unlock()
 	})
 	return closeErr
 }
