@@ -5,6 +5,9 @@ global:
   external_labels:
     deployment: quixiot-local
 
+rule_files:
+  - /etc/prometheus/rules.yml
+
 scrape_configs:
   - job_name: prometheus
     static_configs:
@@ -22,23 +25,44 @@ scrape_configs:
         labels:
           component: proxy
 
-  # Standalone single client (e.g. `make run-client CLIENT_METRICS_ADDR=127.0.0.1:9105`).
-  - job_name: quixiot-client-standalone
+  # QUIC fleet: every device runs in one process (make up / run-fleet), so
+  # 1000 devices are one target. Metrics carry no per-device labels.
+  - job_name: quixiot-fleet
     static_configs:
-      - targets: ["host.docker.internal:9105"]
+      - targets: ["host.docker.internal:9106"]
         labels:
-          component: client
-          client_id: standalone
+          component: fleet
 
-  # Fleet writes deploy/targets/clients.json with one entry per child.
-  # Prometheus refreshes the file every 5s without a reload.
-  - job_name: quixiot-client-fleet
-    file_sd_configs:
-      - files:
-          - /etc/prometheus/targets/clients.json
-        refresh_interval: 5s
-    relabel_configs:
-      - source_labels: [__address__]
-        target_label: instance
-      - target_label: component
-        replacement: client
+  # WebSocket fleet: one wss:// hub and one fleet process holding every
+  # device's WebSocket (make ws-up, run-wsserver / run-wsfleet, ws-sim). Metrics are
+  # aggregate — no per-device labels — so 1000 devices are still two targets.
+  - job_name: quixiot-ws-server
+    static_configs:
+      - targets: ["host.docker.internal:9107"]
+        labels:
+          component: ws-server
+
+  - job_name: quixiot-ws-fleet
+    static_configs:
+      - targets: ["host.docker.internal:9108"]
+        labels:
+          component: ws-fleet
+
+  # TCP twin (make compare): a server and a fleet per transport, in Docker
+  # behind one tc netem profile, published on the host's loopback. Client
+  # series carry transport="quic|h2|h1" themselves; mode labels the server
+  # side the same way. netem counters (quixiot_netem_*) come from both.
+  - job_name: quixiot-cmp
+    static_configs:
+      - targets: ["host.docker.internal:9121"]
+        labels: {component: cmp-server, mode: quic}
+      - targets: ["host.docker.internal:9122"]
+        labels: {component: cmp-fleet, mode: quic}
+      - targets: ["host.docker.internal:9123"]
+        labels: {component: cmp-server, mode: h2}
+      - targets: ["host.docker.internal:9124"]
+        labels: {component: cmp-fleet, mode: h2}
+      - targets: ["host.docker.internal:9125"]
+        labels: {component: cmp-server, mode: h1}
+      - targets: ["host.docker.internal:9126"]
+        labels: {component: cmp-fleet, mode: h1}

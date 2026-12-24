@@ -8,9 +8,7 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/signal"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -20,11 +18,13 @@ import (
 	"quixiot/internal/logging"
 	"quixiot/internal/metrics"
 	"quixiot/internal/roles"
+	"quixiot/internal/sysutil"
 )
 
 type clientConfig struct {
 	ServerURL         string        `yaml:"server_url"`
 	CAFile            string        `yaml:"ca_file"`
+	Transport         string        `yaml:"transport"`
 	ClientID          string        `yaml:"client_id"`
 	Role              string        `yaml:"role"`
 	PollInterval      time.Duration `yaml:"poll_interval"`
@@ -47,6 +47,7 @@ func defaults() clientConfig {
 	return clientConfig{
 		ServerURL:         "https://localhost:4444",
 		CAFile:            "var/certs/ca.pem",
+		Transport:         metrics.TransportQUIC,
 		ClientID:          "client-local",
 		Role:              "poller",
 		PollInterval:      5 * time.Second,
@@ -74,8 +75,9 @@ func run(args []string) error {
 	def := defaults()
 
 	cfgPath := fs.String("config", "", "YAML config file (optional)")
-	serverURL := fs.String("server-url", def.ServerURL, "HTTP/3 server base URL")
+	serverURL := fs.String("server-url", def.ServerURL, "server base URL")
 	caFile := fs.String("ca-file", def.CAFile, "CA certificate PEM path")
+	transport := fs.String("transport", def.Transport, "transport: quic (HTTP/3 + WebTransport), h2 (one TLS TCP connection) or h1 (three TLS TCP connections)")
 	clientID := fs.String("client-id", def.ClientID, "logical client ID")
 	role := fs.String("role", def.Role, "client role: poller|uploader|publisher|subscriber|mixed")
 	pollInterval := fs.Duration("poll-interval", def.PollInterval, "poll interval for role=poller")
@@ -107,6 +109,8 @@ func run(args []string) error {
 			cfg.ServerURL = *serverURL
 		case "ca-file":
 			cfg.CAFile = *caFile
+		case "transport":
+			cfg.Transport = *transport
 		case "client-id":
 			cfg.ClientID = *clientID
 		case "role":
@@ -163,19 +167,24 @@ func run(args []string) error {
 		return fmt.Errorf("client: unsupported role %q", cfg.Role)
 	}
 
-	clientMetrics := metrics.NewClient()
+	transportName, err := client.ParseTransport(cfg.Transport)
+	if err != nil {
+		return err
+	}
+	clientMetrics := metrics.NewClient(transportName)
 	c, err := client.New(client.Options{
-		BaseURL: cfg.ServerURL,
-		CAFile:  cfg.CAFile,
-		Logger:  log,
-		Metrics: clientMetrics,
+		BaseURL:   cfg.ServerURL,
+		CAFile:    cfg.CAFile,
+		Transport: transportName,
+		Logger:    log,
+		Metrics:   clientMetrics,
 	})
 	if err != nil {
 		return err
 	}
 	defer c.Close()
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := sysutil.SignalContext(context.Background())
 	defer stop()
 	if err := startMetricsServer(ctx, cfg.MetricsAddr, clientMetrics.Registry, log); err != nil {
 		return err

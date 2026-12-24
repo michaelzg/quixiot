@@ -17,25 +17,18 @@ func (w *discardResponseWriter) Header() http.Header         { return w.h }
 func (w *discardResponseWriter) Write(p []byte) (int, error) { return len(p), nil }
 func (w *discardResponseWriter) WriteHeader(int)             {}
 
-func newBenchServer() (*Server, http.Handler) {
-	m := metrics.NewServer()
-	s := &Server{
-		logger:    slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelInfo})),
-		version:   "bench",
-		startedAt: time.Now().UTC(),
-		metrics:   m,
+func newBenchHandler(b *testing.B) http.Handler {
+	b.Helper()
+	log := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	a, err := newApp(log, "bench", time.Now().UTC(), b.TempDir(), 0, metrics.NewServer(), "h3")
+	if err != nil {
+		b.Fatal(err)
 	}
-	// Mirror New's metric setup.
-	s.h3BytesIn = m.Bytes.WithLabelValues("h3", "in")
-	s.h3BytesOut = m.Bytes.WithLabelValues("h3", "out")
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /state", s.handleState)
-	mux.HandleFunc("GET /config/{clientID}", s.handleConfig)
-	return s, s.instrumentHTTP(mux)
+	return a.instrumentHTTP(a.mux())
 }
 
 func benchmarkHandler(b *testing.B, target string) {
-	_, h := newBenchServer()
+	h := newBenchHandler(b)
 	req := httptest.NewRequest(http.MethodGet, target, nil)
 	w := &discardResponseWriter{h: make(http.Header)}
 	b.ReportAllocs()

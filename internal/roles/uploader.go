@@ -19,9 +19,14 @@ type Uploader struct {
 	Client   UploaderClient
 	ClientID string
 	Interval time.Duration
+	Timeout  time.Duration // give up on an upload after this long; 0 waits forever
 	Size     int64
 	Logger   *slog.Logger
 	Metrics  *metrics.ClientMetrics
+	// Enabled, when set, is asked before each scheduled upload; a false
+	// skips that upload. The TCP comparison uses it to stop uploads for a
+	// while, as a control.
+	Enabled func() bool
 }
 
 func (u Uploader) Run(ctx context.Context) error {
@@ -39,8 +44,10 @@ func (u Uploader) Run(ctx context.Context) error {
 	}
 
 	var seq int64
-	if err := u.UploadOnce(ctx, seq); err != nil {
-		u.logger().Error("upload failed", "error", err)
+	if u.enabled() {
+		if err := u.UploadOnce(ctx, seq); err != nil {
+			u.failed(ctx, err)
+		}
 	}
 
 	ticker := time.NewTicker(u.Interval)
@@ -51,15 +58,29 @@ func (u Uploader) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
+			if !u.enabled() {
+				continue
+			}
 			seq++
 			if err := u.UploadOnce(ctx, seq); err != nil {
-				u.logger().Error("upload failed", "error", err)
+				u.failed(ctx, err)
 			}
 		}
 	}
 }
 
+func (u Uploader) enabled() bool { return u.Enabled == nil || u.Enabled() }
+
+func (u Uploader) failed(ctx context.Context, err error) {
+	u.logger().Error("upload failed", "error", err)
+	if u.Metrics != nil && ctx.Err() == nil {
+		u.Metrics.Failures.WithLabelValues("upload").Inc()
+	}
+}
+
 func (u Uploader) UploadOnce(ctx context.Context, seq int64) error {
+	ctx, cancel := withTimeout(ctx, u.Timeout)
+	defer cancel()
 	start := time.Now()
 	name := fmt.Sprintf("%s-%03d.bin", safeID(u.ClientID), seq)
 	seed := seq + 1

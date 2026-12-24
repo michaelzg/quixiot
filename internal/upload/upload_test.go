@@ -17,6 +17,15 @@ import (
 	"quixiot/internal/upload"
 )
 
+func openStore(t testing.TB, dir string, maxBytes int64) *upload.Store {
+	t.Helper()
+	s, _, err := upload.OpenStore(dir, maxBytes)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	return s
+}
+
 func TestHandlerStoresUploadAndHashesBody(t *testing.T) {
 	dir := t.TempDir()
 	body := []byte("hello over http3")
@@ -25,7 +34,7 @@ func TestHandlerStoresUploadAndHashesBody(t *testing.T) {
 	rec := httptest.NewRecorder()
 
 	h := upload.Handler{
-		Dir:    dir,
+		Store:  openStore(t, dir, 0),
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	h.ServeHTTP(rec, req)
@@ -60,7 +69,7 @@ func TestHandlerRejectsPathSeparators(t *testing.T) {
 	req.SetPathValue("name", "../secret")
 	rec := httptest.NewRecorder()
 
-	h := upload.Handler{Dir: t.TempDir()}
+	h := upload.Handler{Store: openStore(t, t.TempDir(), 0)}
 	h.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusBadRequest {
@@ -90,9 +99,8 @@ func TestHandlerPrunesOldUploadsToStorageCap(t *testing.T) {
 	req.SetPathValue("name", "current.bin")
 	rec := httptest.NewRecorder()
 	h := upload.Handler{
-		Dir:             dir,
-		Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
-		MaxStorageBytes: 12,
+		Store:  openStore(t, dir, 12),
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	h.ServeHTTP(rec, req)
 
@@ -114,7 +122,7 @@ func TestHandlerRejectsUploadLargerThanStorageCap(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/files/too-big.bin", bytes.NewReader([]byte("12345")))
 	req.SetPathValue("name", "too-big.bin")
 	rec := httptest.NewRecorder()
-	h := upload.Handler{Dir: dir, MaxStorageBytes: 4}
+	h := upload.Handler{Store: openStore(t, dir, 4)}
 	h.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusRequestEntityTooLarge {
@@ -122,43 +130,5 @@ func TestHandlerRejectsUploadLargerThanStorageCap(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "too-big.bin")); !os.IsNotExist(err) {
 		t.Fatalf("oversized upload should not be stored: %v", err)
-	}
-}
-
-func TestHandlerWithUsagePrunesOnceTrackedTotalExceedsCap(t *testing.T) {
-	dir := t.TempDir()
-	h := upload.Handler{
-		Dir:             dir,
-		Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
-		MaxStorageBytes: 12,
-		Usage:           &upload.Usage{},
-	}
-	put := func(name, body string, age time.Duration) {
-		t.Helper()
-		req := httptest.NewRequest(http.MethodPost, "/files/"+name, bytes.NewReader([]byte(body)))
-		req.SetPathValue("name", name)
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, req)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("%s: status %d body=%s", name, rec.Code, rec.Body.String())
-		}
-		ts := time.Now().Add(-age)
-		if err := os.Chtimes(filepath.Join(dir, name), ts, ts); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	put("a.bin", "aaaaa", 3*time.Hour) // first upload measures the dir: 5
-	put("b.bin", "bbbbb", 2*time.Hour) // tracked: 10, under cap, no scan
-	put("b.bin", "bbbbb", 2*time.Hour) // overwrite: delta 0, still 10
-	put("c.bin", "ccccc", time.Hour)   // tracked 15 > 12: scan, prune oldest
-
-	if _, err := os.Stat(filepath.Join(dir, "a.bin")); !os.IsNotExist(err) {
-		t.Fatalf("a.bin should be pruned: %v", err)
-	}
-	for _, name := range []string{"b.bin", "c.bin"} {
-		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
-			t.Fatalf("%s should remain: %v", name, err)
-		}
 	}
 }

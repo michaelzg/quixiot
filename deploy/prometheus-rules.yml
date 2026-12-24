@@ -1,0 +1,49 @@
+# What counts as broken, for the QUIC fleet (make up). There is no
+# Alertmanager: firing alerts show at the top of the live page, in
+# `make status`, and on Prometheus's own Alerts page.
+#
+# Lossy profiles are supposed to be lossy, so nothing here looks at packet
+# loss. These fire when the work itself stops getting done. Every rule needs
+# the fleet to be running; a stack that is simply down is not an alert.
+groups:
+  - name: quixiot-fleet
+    rules:
+      # Counted at the server on purpose. A device can believe it is connected
+      # while the server has long dropped its session.
+      - alert: DevicesOffline
+        expr: |
+          sum(quixiot_server_pubsub_subscribers{job="quixiot-server",kind="telemetry"})
+            < 0.9 * sum(quixiot_fleet_devices{job="quixiot-fleet"})
+        for: 2m
+        annotations:
+          summary: "Only {{ $value | printf \"%.0f\" }} devices have a pubsub session the server knows about."
+
+      - alert: WorkFailing
+        expr: |
+          sum(rate(quixiot_client_failures_total{job="quixiot-fleet",role="poll"}[2m]))
+            / (sum(rate(quixiot_client_failures_total{job="quixiot-fleet",role="poll"}[2m]))
+               + sum(rate(quixiot_client_poll_duration_seconds_count{job="quixiot-fleet"}[2m]))) > 0.1
+        for: 1m
+        labels: {role: poll}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of state polls are failing."
+
+      - alert: WorkFailing
+        expr: |
+          sum(rate(quixiot_client_failures_total{job="quixiot-fleet",role="upload"}[2m]))
+            / (sum(rate(quixiot_client_failures_total{job="quixiot-fleet",role="upload"}[2m]))
+               + sum(rate(quixiot_client_upload_duration_seconds_count{job="quixiot-fleet"}[2m]))) > 0.1
+        for: 1m
+        labels: {role: upload}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of uploads are failing."
+
+      - alert: WorkFailing
+        expr: |
+          sum(rate(quixiot_client_failures_total{job="quixiot-fleet",role="publish"}[2m]))
+            / (sum(rate(quixiot_client_failures_total{job="quixiot-fleet",role="publish"}[2m]))
+               + sum(rate(quixiot_client_pubsub_messages_total{job="quixiot-fleet",direction="out"}[2m]))) > 0.1
+        for: 1m
+        labels: {role: publish}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of telemetry and command messages can’t be sent."

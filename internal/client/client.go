@@ -34,14 +34,21 @@ const (
 type Options struct {
 	BaseURL string
 	CAFile  string
-	Logger  *slog.Logger
-	Metrics *metrics.ClientMetrics
+	// Transport is quic (the default: HTTP/3 and WebTransport on one QUIC
+	// connection), h2 (HTTP/2 on one TLS 1.3 TCP connection that also
+	// carries pubsub) or h1 (HTTP/1.1: one keep-alive connection for polls,
+	// one for uploads, and a WebSocket for pubsub).
+	Transport string
+	Logger    *slog.Logger
+	Metrics   *metrics.ClientMetrics
 }
 
 type Client struct {
 	baseURL    string
 	authority  string
-	httpClient *http.Client
+	transport  string
+	httpClient *http.Client // quic: every request, over the shared QUIC connection
+	tcp        *tcpClients  // h2 and h1
 	tlsConfig  *tls.Config
 	metrics    *metrics.ClientMetrics
 	logger     *slog.Logger
@@ -49,6 +56,7 @@ type Client struct {
 	sharedMu sync.Mutex
 	shared   *sharedConn
 	closed   bool
+	dialed   bool // a shared connection has been established before
 }
 
 type State struct {
@@ -96,16 +104,48 @@ func New(opts Options) (*Client, error) {
 	if log == nil {
 		log = slog.Default()
 	}
+	transport, err := ParseTransport(opts.Transport)
+	if err != nil {
+		return nil, err
+	}
 
 	c := &Client{
 		baseURL:   baseURL,
 		authority: u.Host,
+		transport: transport,
 		tlsConfig: tlsConf,
 		metrics:   opts.Metrics,
 		logger:    log,
 	}
-	c.httpClient = &http.Client{Transport: clientRoundTripper{client: c}}
+	if transport == metrics.TransportQUIC {
+		c.httpClient = &http.Client{Transport: clientRoundTripper{client: c}}
+	} else {
+		c.tcp = newTCPClients(c)
+	}
 	return c, nil
+}
+
+// ParseTransport validates a transport name; empty means quic.
+func ParseTransport(name string) (string, error) {
+	switch name {
+	case "", metrics.TransportQUIC:
+		return metrics.TransportQUIC, nil
+	case metrics.TransportH2, metrics.TransportH1:
+		return name, nil
+	default:
+		return "", fmt.Errorf("client: unknown transport %q (want quic, h2 or h1)", name)
+	}
+}
+
+// Transport reports which transport the client uses.
+func (c *Client) Transport() string { return c.transport }
+
+// clientFor returns the HTTP client a workload's requests go through.
+func (c *Client) clientFor(role string) *http.Client {
+	if c.tcp == nil {
+		return c.httpClient
+	}
+	return c.tcp.forRole(role)
 }
 
 func (c *Client) GetState(ctx context.Context) (State, error) {
@@ -149,7 +189,7 @@ func (c *Client) UploadDeterministic(ctx context.Context, name string, size int6
 	req.ContentLength = size
 	req.Header.Set("Content-Type", "application/octet-stream")
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.clientFor(connUpload).Do(req)
 	if err != nil {
 		return UploadResult{}, fmt.Errorf("client: POST %s: %w", path, err)
 	}
@@ -172,10 +212,17 @@ func (c *Client) UploadDeterministic(ctx context.Context, name string, size int6
 	if out.SHA256 != expectedSHA {
 		return UploadResult{}, fmt.Errorf("client: upload sha mismatch: want %s got %s", expectedSHA, out.SHA256)
 	}
+	if c.metrics != nil {
+		c.metrics.UploadBytes.Add(float64(size))
+	}
 	return out, nil
 }
 
 func (c *Client) Close() error {
+	if c.tcp != nil {
+		c.tcp.close()
+		return nil
+	}
 	c.sharedMu.Lock()
 	c.closed = true
 	shared := c.shared
@@ -227,7 +274,7 @@ func (c *Client) getJSON(ctx context.Context, path string, target any) error {
 	if err != nil {
 		return fmt.Errorf("client: build GET %s: %w", path, err)
 	}
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.clientFor(connPoll).Do(req)
 	if err != nil {
 		return fmt.Errorf("client: GET %s: %w", path, err)
 	}
@@ -289,20 +336,31 @@ func (c *Client) dialQUIC(ctx context.Context, addr string, tlsCfg *tls.Config, 
 	if err != nil {
 		return nil, err
 	}
-	if c.metrics != nil {
+	if m := c.metrics; m != nil {
 		go func() {
 			select {
 			case <-conn.HandshakeComplete():
-				c.metrics.HandshakeDuration.Observe(time.Since(start).Seconds())
+				m.HandshakeDuration.WithLabelValues(connShared).Observe(time.Since(start).Seconds())
 			case <-conn.Context().Done():
 				return
 			}
+			conns := m.Connections.WithLabelValues(connShared)
+			conns.Inc()
+			defer conns.Dec()
 
 			ticker := time.NewTicker(time.Second)
 			defer ticker.Stop()
+			var prev quic.ConnectionStats
 			for {
 				stats := conn.ConnectionStats()
-				c.metrics.RTT.Set(stats.SmoothedRTT.Seconds())
+				m.RTT.WithLabelValues(connShared).Observe(stats.SmoothedRTT.Seconds())
+				m.QUICPacketsSent.WithLabelValues(connShared).Add(float64(stats.PacketsSent - prev.PacketsSent))
+				// PacketsLost can go down when a packet declared lost turns up late.
+				if stats.PacketsLost > prev.PacketsLost {
+					m.QUICPacketsLost.WithLabelValues(connShared).Add(float64(stats.PacketsLost - prev.PacketsLost))
+					prev.PacketsLost = stats.PacketsLost
+				}
+				prev.PacketsSent = stats.PacketsSent
 				select {
 				case <-conn.Context().Done():
 					return

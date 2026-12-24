@@ -29,7 +29,7 @@ func (f fakeTransport) Close() error                                    { return
 func BenchmarkPublishDatagram(b *testing.B) {
 	ps := &PubSubSession{
 		session: fakeTransport{ctx: context.Background()},
-		metrics: metrics.NewClient(),
+		metrics: metrics.NewClient(metrics.TransportQUIC),
 	}
 	payload := make([]byte, 128)
 	b.ReportAllocs()

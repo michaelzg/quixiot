@@ -69,7 +69,9 @@ type pubsubTransportSessionImpl struct {
 	cancel context.CancelCauseFunc
 
 	closeOnce sync.Once
-	uniQueue  chan *quic.ReceiveStream
+	// uniQueue is never closed: a stream can still arrive while the session
+	// ends, and sending it to a closed channel would panic. ctx says when to stop.
+	uniQueue chan *quic.ReceiveStream
 }
 
 func (c *Client) getSharedConn(ctx context.Context) (*sharedConn, error) {
@@ -90,6 +92,10 @@ func (c *Client) getSharedConn(ctx context.Context) (*sharedConn, error) {
 	if err != nil {
 		return nil, err
 	}
+	if c.dialed && c.metrics != nil {
+		c.metrics.Reconnects.Inc()
+	}
+	c.dialed = true
 	c.shared = shared
 	return shared, nil
 }
@@ -162,6 +168,10 @@ func (sc *sharedConn) isClosed() bool {
 	}
 }
 
+// close ends the connection and its sessions. It must not take the client's
+// sharedMu: getSharedConn holds that while it dials, and a dial that fails
+// after the handshake closes its connection from there, so locking here would
+// hang the client for good. getSharedConn drops a closed connection itself.
 func (sc *sharedConn) close() error {
 	var closeErr error
 	sc.closeOnce.Do(func() {
@@ -175,12 +185,6 @@ func (sc *sharedConn) close() error {
 		if err := sc.raw.CloseWithError(0, ""); err != nil && closeErr == nil {
 			closeErr = err
 		}
-
-		sc.client.sharedMu.Lock()
-		if sc.client.shared == sc {
-			sc.client.shared = nil
-		}
-		sc.client.sharedMu.Unlock()
 	})
 	return closeErr
 }
@@ -334,6 +338,12 @@ func (sc *sharedConn) connectPubSub(ctx context.Context, baseURL string, clientI
 	if err != nil {
 		return nil, nil, fmt.Errorf("client: open pubsub request stream: %w", err)
 	}
+	// Neither sending the headers nor waiting for the answer watches ctx.
+	stop := context.AfterFunc(ctx, func() {
+		request.CancelRead(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
+		request.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
+	})
+	defer stop()
 	if err := request.SendRequestHeader(req); err != nil {
 		request.CancelRead(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
 		_ = request.Close()
@@ -410,10 +420,7 @@ func (s *pubsubTransportSessionImpl) AcceptUniStream(ctx context.Context) (*quic
 		return nil, err
 	}
 	select {
-	case str, ok := <-s.uniQueue:
-		if !ok {
-			return nil, sessionCause(s.ctx)
-		}
+	case str := <-s.uniQueue:
 		return str, nil
 	case <-s.ctx.Done():
 		return nil, sessionCause(s.ctx)
@@ -435,7 +442,6 @@ func (s *pubsubTransportSessionImpl) Close() error {
 	s.closeOnce.Do(func() {
 		s.shared.unregisterSession(s.sessionID, s)
 		s.cancel(context.Canceled)
-		close(s.uniQueue)
 		s.request.CancelRead(wtSessionGoneErrorCode)
 		if err := s.request.Close(); err != nil && closeErr == nil {
 			closeErr = err
@@ -451,7 +457,6 @@ func (s *pubsubTransportSessionImpl) closeWithCause(cause error) {
 	s.closeOnce.Do(func() {
 		s.shared.unregisterSession(s.sessionID, s)
 		s.cancel(cause)
-		close(s.uniQueue)
 	})
 }
 

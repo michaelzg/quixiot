@@ -2,6 +2,7 @@ package roles
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -22,7 +23,14 @@ type Subscriber struct {
 	Topics  []string
 	Logger  *slog.Logger
 	Metrics *metrics.ClientMetrics
+	// Uploads labels each message's latency by whether uploads ran while it
+	// was in flight; nil means they always run.
+	Uploads UploadState
 }
+
+// ErrSessionClosed is returned by Subscriber.Run when the pubsub session
+// closes while the device still wants it.
+var ErrSessionClosed = errors.New("subscriber: pubsub session closed")
 
 func (s Subscriber) Run(ctx context.Context) error {
 	if s.Session == nil {
@@ -46,7 +54,14 @@ func (s Subscriber) Run(ctx context.Context) error {
 			return nil
 		case msg, ok := <-s.Session.Messages():
 			if !ok {
-				return nil
+				if ctx.Err() != nil {
+					return nil
+				}
+				// The session ended under us: say so, so the device's other
+				// roles stop and it reconnects instead of publishing into a
+				// dead session. Over TCP, polls redial on their own and would
+				// otherwise keep the device looking healthy.
+				return ErrSessionClosed
 			}
 			counts[msg.Topic]++
 			s.logger().Debug("received pubsub message",
@@ -57,7 +72,9 @@ func (s Subscriber) Run(ctx context.Context) error {
 			)
 			if s.Metrics != nil {
 				if ts, ok := parseStampedPayload(string(msg.Payload)); ok {
-					s.Metrics.PublishLatency.Observe(time.Since(time.Unix(0, ts)).Seconds())
+					sent := time.Unix(0, ts)
+					s.Metrics.PublishLatency.WithLabelValues(string(msg.Surface), metrics.TopicKind(msg.Topic), s.Uploads.label(sent)).
+						Observe(time.Since(sent).Seconds())
 				}
 			}
 		}

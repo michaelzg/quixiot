@@ -59,9 +59,11 @@ func TestConfigJSONMatchesEncodingJSON(t *testing.T) {
 
 func TestStateJSONMatchesEncodingJSON(t *testing.T) {
 	started := time.Date(2026, 12, 13, 1, 2, 3, 456789, time.UTC)
-	s := &Server{version: `v1 "<beta>"`, startedAt: started}
+	s, err := newApp(slog.New(slog.NewTextHandler(io.Discard, nil)), `v1 "<beta>"`, started, t.TempDir(), 0, nil, "h3")
+	if err != nil {
+		t.Fatal(err)
+	}
 	rec := httptest.NewRecorder()
-	s.logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	s.handleState(rec, httptest.NewRequest(http.MethodGet, "/state", nil))
 
 	var got stateResponse

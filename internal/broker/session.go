@@ -10,6 +10,7 @@ import (
 
 	"github.com/quic-go/webtransport-go"
 
+	"quixiot/internal/metrics"
 	"quixiot/internal/wire"
 )
 
@@ -27,8 +28,8 @@ type Session struct {
 	clientID string
 	logger   *slog.Logger
 
-	outDatagram chan outboundDatagram
-	outStream   chan outboundStream
+	outDatagram chan outbound
+	outStream   chan outbound
 
 	subsMu sync.Mutex
 	subs   map[string]struct{}
@@ -51,8 +52,8 @@ func (b *Broker) HandleRequest(w http.ResponseWriter, r *http.Request, server *w
 		wt:          sess,
 		clientID:    clientID,
 		logger:      b.logger.With("client_id", clientID, "remote", sess.RemoteAddr().String()),
-		outDatagram: make(chan outboundDatagram, outDatagramDepth),
-		outStream:   make(chan outboundStream, outStreamDepth),
+		outDatagram: make(chan outbound, outDatagramDepth),
+		outStream:   make(chan outbound, outStreamDepth),
 		subs:        make(map[string]struct{}),
 	}
 	bs.serve()
@@ -132,7 +133,7 @@ func (s *Session) datagramReader() {
 		}
 		if frame.Kind != wire.KindPub {
 			if s.broker.metrics != nil {
-				s.broker.metrics.PubSubDrops.WithLabelValues("wt_datagram", frame.Topic, "incoming_non_pub").Inc()
+				s.broker.metrics.PubSubDrops.WithLabelValues("wt_datagram", metrics.TopicKind(frame.Topic), "incoming_non_pub").Inc()
 			}
 			s.logger.Warn("drop non-pub datagram", "kind", frame.Kind, "topic", frame.Topic)
 			continue
@@ -141,21 +142,13 @@ func (s *Session) datagramReader() {
 	}
 }
 
-// outboundDatagram is a publish already encoded by Broker.Publish. data is
-// shared, read-only, by every subscriber of the publish (http3 copies it
-// into its own packet buffer inside SendDatagram).
-type outboundDatagram struct {
-	topic      string
-	data       []byte
-	payloadLen int
-}
-
 func (s *Session) datagramWriter() {
 	for {
 		select {
 		case <-s.sessionContext().Done():
 			return
 		case item := <-s.outDatagram:
+			// http3 copies the shared bytes into its own packet buffer.
 			if err := s.wt.SendDatagram(item.data); err != nil {
 				s.logger.Warn("send datagram failed", "topic", item.topic, "error", err)
 				return
@@ -163,14 +156,6 @@ func (s *Session) datagramWriter() {
 			addBytes(s.broker.stats.datagramOut, item.payloadLen)
 		}
 	}
-}
-
-// outboundStream is a stream-surface publish already framed (length prefix
-// included) by Broker.Publish and shared read-only by every subscriber.
-type outboundStream struct {
-	topic      string
-	data       []byte
-	payloadLen int
 }
 
 func (s *Session) streamWriter() {
@@ -185,7 +170,7 @@ func (s *Session) streamWriter() {
 				return
 			}
 			inc(s.broker.stats.deliveryOut)
-			if _, err := str.Write(item.data); err != nil {
+			if _, err := str.Write(item.framed); err != nil {
 				s.logger.Warn("write uni stream frame failed", "topic", item.topic, "error", err)
 				_ = str.Close()
 				continue
@@ -225,7 +210,7 @@ func (s *Session) cleanup() {
 	s.logger.Info("pubsub session closed")
 }
 
-func (s *Session) enqueueDatagram(item outboundDatagram) {
+func (s *Session) enqueueDatagram(item outbound) {
 	select {
 	case s.outDatagram <- item:
 		return
@@ -241,7 +226,7 @@ func (s *Session) enqueueDatagram(item outboundDatagram) {
 	}
 }
 
-func (s *Session) enqueueStream(item outboundStream) {
+func (s *Session) enqueueStream(item outbound) {
 	select {
 	case s.outStream <- item:
 	case <-s.sessionContext().Done():
