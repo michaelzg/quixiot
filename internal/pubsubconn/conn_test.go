@@ -43,15 +43,24 @@ func roundTrip(t *testing.T, ctx context.Context, c Conn) {
 	t.Helper()
 	for i, payload := range [][]byte{[]byte("a"), bytes.Repeat([]byte{7}, 300), nil} {
 		in := wire.Frame{Kind: wire.KindPub, Topic: "clients/d/commands", Payload: payload}
-		if err := c.WriteFrame(ctx, in); err != nil {
-			t.Fatalf("write %d: %v", i, err)
-		}
-		got, err := c.ReadFrame(ctx)
+		framed, err := wire.AppendStreamFrame(nil, in)
 		if err != nil {
-			t.Fatalf("read %d: %v", i, err)
+			t.Fatal(err)
 		}
-		if got.Kind != in.Kind || got.Topic != "echo/"+in.Topic || !bytes.Equal(got.Payload, in.Payload) {
-			t.Fatalf("read %d: got %+v", i, got)
+		for name, write := range map[string]func() error{
+			"WriteFrame":       func() error { return c.WriteFrame(ctx, in) },
+			"WriteStreamFrame": func() error { return c.WriteStreamFrame(ctx, framed) },
+		} {
+			if err := write(); err != nil {
+				t.Fatalf("%s %d: %v", name, i, err)
+			}
+			got, err := c.ReadFrame(ctx)
+			if err != nil {
+				t.Fatalf("read %d after %s: %v", i, name, err)
+			}
+			if got.Kind != in.Kind || got.Topic != "echo/"+in.Topic || !bytes.Equal(got.Payload, in.Payload) {
+				t.Fatalf("read %d after %s: got %+v", i, name, got)
+			}
 		}
 	}
 }

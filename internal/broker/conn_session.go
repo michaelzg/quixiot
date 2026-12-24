@@ -28,7 +28,7 @@ type ConnSession struct {
 	logger   *slog.Logger
 	ctx      context.Context
 	cancel   context.CancelFunc
-	out      chan wire.Frame
+	out      chan outbound
 
 	subsMu sync.Mutex
 	subs   map[string]struct{}
@@ -48,7 +48,7 @@ func (b *Broker) ServeConn(ctx context.Context, conn pubsubconn.Conn, clientID, 
 		logger:   b.logger.With("client_id", clientID, "remote", remote),
 		ctx:      ctx,
 		cancel:   cancel,
-		out:      make(chan wire.Frame, connOutDepth),
+		out:      make(chan outbound, connOutDepth),
 		subs:     make(map[string]struct{}),
 	}
 	s.logger.Info("pubsub session opened")
@@ -74,9 +74,7 @@ func (s *ConnSession) reader() {
 			}
 			return
 		}
-		if m := s.broker.metrics; m != nil {
-			m.Streams.WithLabelValues("control", "in").Inc()
-		}
+		inc(s.broker.stats.controlIn)
 		switch frame.Kind {
 		case wire.KindSub:
 			s.subscribe(frame.Topic)
@@ -95,25 +93,23 @@ func (s *ConnSession) writer() {
 		select {
 		case <-s.ctx.Done():
 			return
-		case frame := <-s.out:
-			if err := s.conn.WriteFrame(s.ctx, frame); err != nil {
-				s.logger.Debug("pubsub conn write failed", "topic", frame.Topic, "error", err)
+		case item := <-s.out:
+			if err := s.conn.WriteStreamFrame(s.ctx, item.framed); err != nil {
+				s.logger.Debug("pubsub conn write failed", "topic", item.topic, "error", err)
 				s.cancel()
 				return
 			}
-			if m := s.broker.metrics; m != nil {
-				m.Streams.WithLabelValues("delivery", "out").Inc()
-				m.Bytes.WithLabelValues(surfaceLabel(surfaceConn), "out").Add(float64(len(frame.Payload)))
-			}
+			inc(s.broker.stats.deliveryOut)
+			addBytes(s.broker.stats.connOut, item.payloadLen)
 		}
 	}
 }
 
-func (s *ConnSession) enqueueDatagram(frame wire.Frame) { s.enqueueStream(frame) }
+func (s *ConnSession) enqueueDatagram(item outbound) { s.enqueueStream(item) }
 
-func (s *ConnSession) enqueueStream(frame wire.Frame) {
+func (s *ConnSession) enqueueStream(item outbound) {
 	select {
-	case s.out <- frame:
+	case s.out <- item:
 	case <-s.ctx.Done():
 	}
 }

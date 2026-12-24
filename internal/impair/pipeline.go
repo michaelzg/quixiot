@@ -1,8 +1,8 @@
 package impair
 
 import (
-	"container/heap"
 	"fmt"
+	"math"
 	"math/rand"
 	"time"
 )
@@ -27,13 +27,22 @@ type Profile struct {
 }
 
 type Pipeline struct {
-	cfg            DirectionConfig
-	rng            *rand.Rand
-	hooks          Hooks
-	queue          packetHeap
-	held           *heldPacket
-	nextSeq        uint64
-	bandwidthReady time.Time
+	cfg     DirectionConfig
+	rng     *rand.Rand
+	hooks   Hooks
+	queue   packetHeap
+	held    heldPacket
+	hasHeld bool
+	nextSeq uint64
+
+	// Times are kept internally as nanosecond offsets from epoch (the first
+	// time the pipeline sees). Integer compares are cheaper than time.Time
+	// compares in the heap, and the heap entries shrink by 16 bytes.
+	// time.Time.Sub uses the monotonic clock when both readings carry one,
+	// so offsets are immune to wall-clock steps.
+	epoch          time.Time
+	epochSet       bool
+	bandwidthReady int64
 }
 
 type Hooks struct {
@@ -45,12 +54,12 @@ type Hooks struct {
 
 type heldPacket struct {
 	data      []byte
-	releaseAt time.Time
+	releaseAt int64
 }
 
 type scheduledPacket struct {
 	data      []byte
-	releaseAt time.Time
+	releaseAt int64
 	seq       uint64
 }
 
@@ -113,17 +122,40 @@ func NewPipelineWithHooks(cfg DirectionConfig, seed int64, hooks Hooks) (*Pipeli
 		return nil, err
 	}
 	return &Pipeline{
-		cfg:   cfg,
-		rng:   rand.New(rand.NewSource(seed)),
-		hooks: hooks,
+		cfg:            cfg,
+		rng:            rand.New(rand.NewSource(seed)),
+		hooks:          hooks,
+		bandwidthReady: math.MinInt64,
 	}, nil
 }
 
+// Passthrough reports whether the pipeline applies no impairment at all, in
+// which case callers may forward packets directly and skip scheduling.
+func (p *Pipeline) Passthrough() bool {
+	return p == nil || p.cfg == DirectionConfig{}
+}
+
+// offset converts t to nanoseconds since the pipeline epoch.
+func (p *Pipeline) offset(t time.Time) int64 {
+	if !p.epochSet {
+		p.epoch = t
+		p.epochSet = true
+	}
+	return int64(t.Sub(p.epoch))
+}
+
+func (p *Pipeline) timeAt(offset int64) time.Time {
+	return p.epoch.Add(time.Duration(offset))
+}
+
+// Enqueue takes ownership of data. Each slice later returned by AppendReady
+// or ReleaseReady is distinct, so the caller may reuse it once written.
 func (p *Pipeline) Enqueue(now time.Time, data []byte) {
 	if p == nil {
 		return
 	}
-	p.flushExpiredHeld(now)
+	nowOff := p.offset(now)
+	p.flushExpiredHeld(nowOff)
 	if p.roll(p.cfg.DropProbability) {
 		if p.hooks.OnDrop != nil {
 			p.hooks.OnDrop()
@@ -131,115 +163,118 @@ func (p *Pipeline) Enqueue(now time.Time, data []byte) {
 		return
 	}
 
-	copies := 1
-	if p.roll(p.cfg.DuplicateProbability) {
-		copies++
+	duplicate := p.roll(p.cfg.DuplicateProbability)
+	p.enqueueCopy(nowOff, data)
+	if duplicate {
 		if p.hooks.OnDuplicate != nil {
 			p.hooks.OnDuplicate()
 		}
-	}
-	for range copies {
-		p.enqueueCopy(now, data)
+		// The duplicate gets its own buffer so that every slice released by
+		// the pipeline has exactly one owner, which lets callers recycle
+		// buffers after writing them.
+		p.enqueueCopy(nowOff, append([]byte(nil), data...))
 	}
 }
 
 func (p *Pipeline) Flush(now time.Time) {
-	if p == nil || p.held == nil {
+	if p == nil || !p.hasHeld {
 		return
 	}
-	held := p.held
-	p.held = nil
-	p.schedule(now, held.data)
+	p.schedule(p.offset(now), p.takeHeld().data)
 }
 
 func (p *Pipeline) NextWake() (time.Time, bool) {
 	if p == nil {
 		return time.Time{}, false
 	}
-	var next time.Time
-	if p.held != nil {
-		next = p.held.releaseAt
-	}
-	if len(p.queue) > 0 {
-		queued := p.queue[0].releaseAt
-		if next.IsZero() || queued.Before(next) {
-			next = queued
-		}
-	}
-	if next.IsZero() {
+	switch {
+	case p.hasHeld && len(p.queue) > 0:
+		return p.timeAt(min(p.held.releaseAt, p.queue[0].releaseAt)), true
+	case p.hasHeld:
+		return p.timeAt(p.held.releaseAt), true
+	case len(p.queue) > 0:
+		return p.timeAt(p.queue[0].releaseAt), true
+	default:
 		return time.Time{}, false
 	}
-	return next, true
 }
 
 func (p *Pipeline) ReleaseReady(now time.Time) [][]byte {
-	if p == nil {
-		return nil
-	}
-	p.flushExpiredHeld(now)
+	return p.AppendReady(nil, now)
+}
 
-	var ready [][]byte
+// AppendReady appends every packet whose release time has passed to dst and
+// returns the extended slice. Callers on a hot path pass a reused dst[:0] so
+// draining the pipeline does not allocate a fresh slice per call.
+func (p *Pipeline) AppendReady(dst [][]byte, now time.Time) [][]byte {
+	if p == nil {
+		return dst
+	}
+	nowOff := p.offset(now)
+	p.flushExpiredHeld(nowOff)
+
+	ready := dst
 	for len(p.queue) > 0 {
-		next := p.queue[0]
-		if next.releaseAt.After(now) {
+		if p.queue[0].releaseAt > nowOff {
 			break
 		}
-		item := heap.Pop(&p.queue).(scheduledPacket)
-		ready = append(ready, item.data)
+		ready = append(ready, p.queue.pop().data)
 	}
 	return ready
 }
 
-func (p *Pipeline) enqueueCopy(now time.Time, data []byte) {
-	if p.held == nil && p.roll(p.cfg.ReorderProbability) {
+func (p *Pipeline) enqueueCopy(now int64, data []byte) {
+	if !p.hasHeld && p.roll(p.cfg.ReorderProbability) {
 		if p.hooks.OnReorder != nil {
 			p.hooks.OnReorder()
 		}
-		p.held = &heldPacket{
+		p.held = heldPacket{
 			data:      data,
-			releaseAt: now.Add(p.reorderHold()),
+			releaseAt: now + int64(p.reorderHold()),
 		}
+		p.hasHeld = true
 		return
 	}
-	if p.held != nil {
+	if p.hasHeld {
 		p.schedule(now, data)
-		held := p.held
-		p.held = nil
-		p.schedule(now, held.data)
+		p.schedule(now, p.takeHeld().data)
 		return
 	}
 	p.schedule(now, data)
 }
 
-func (p *Pipeline) flushExpiredHeld(now time.Time) {
-	if p.held == nil || p.held.releaseAt.After(now) {
+func (p *Pipeline) flushExpiredHeld(now int64) {
+	if !p.hasHeld || p.held.releaseAt > now {
 		return
 	}
-	held := p.held
-	p.held = nil
+	held := p.takeHeld()
 	p.schedule(held.releaseAt, held.data)
 }
 
-func (p *Pipeline) schedule(now time.Time, data []byte) {
-	releaseAt := now
-	if p.cfg.Latency > 0 {
-		releaseAt = releaseAt.Add(p.cfg.Latency)
-	}
+// takeHeld returns the held packet and clears the slot. The packet is stored
+// inline (not behind a pointer) so a reorder does not cost an allocation.
+func (p *Pipeline) takeHeld() heldPacket {
+	held := p.held
+	p.held = heldPacket{}
+	p.hasHeld = false
+	return held
+}
+
+func (p *Pipeline) schedule(now int64, data []byte) {
+	releaseAt := now + int64(p.cfg.Latency)
 	if p.cfg.Jitter > 0 {
-		releaseAt = releaseAt.Add(time.Duration(p.rng.Int63n(int64(p.cfg.Jitter) + 1)))
+		releaseAt += p.rng.Int63n(int64(p.cfg.Jitter) + 1)
 	}
 	if p.cfg.BandwidthBytesPerSec > 0 {
-		if p.bandwidthReady.After(releaseAt) {
-			releaseAt = p.bandwidthReady
-		}
-		releaseAt = releaseAt.Add(transmitDuration(len(data), p.cfg.BandwidthBytesPerSec))
+		releaseAt = max(releaseAt, p.bandwidthReady)
+		releaseAt += int64(transmitDuration(len(data), p.cfg.BandwidthBytesPerSec))
 		p.bandwidthReady = releaseAt
 	}
 	if p.hooks.OnDelay != nil {
-		p.hooks.OnDelay(releaseAt.Sub(now))
+		p.hooks.OnDelay(time.Duration(releaseAt - now))
 	}
 
-	heap.Push(&p.queue, scheduledPacket{
+	p.queue.push(scheduledPacket{
 		data:      data,
 		releaseAt: releaseAt,
 		seq:       p.nextSeq,
@@ -277,29 +312,51 @@ func transmitDuration(size int, bytesPerSecond int64) time.Duration {
 	return time.Duration(rounded)
 }
 
-func (h packetHeap) Len() int {
-	return len(h)
-}
-
-func (h packetHeap) Less(i, j int) bool {
-	if h[i].releaseAt.Equal(h[j].releaseAt) {
+// packetHeap is a binary min-heap ordered by (releaseAt, seq). It is typed
+// rather than built on container/heap so that push/pop do not box every
+// scheduledPacket into an interface (one heap allocation per packet).
+func (h packetHeap) less(i, j int) bool {
+	if h[i].releaseAt == h[j].releaseAt {
 		return h[i].seq < h[j].seq
 	}
-	return h[i].releaseAt.Before(h[j].releaseAt)
+	return h[i].releaseAt < h[j].releaseAt
 }
 
-func (h packetHeap) Swap(i, j int) {
-	h[i], h[j] = h[j], h[i]
+func (h *packetHeap) push(item scheduledPacket) {
+	*h = append(*h, item)
+	q := *h
+	for i := len(q) - 1; i > 0; {
+		parent := (i - 1) / 2
+		if !q.less(i, parent) {
+			break
+		}
+		q[i], q[parent] = q[parent], q[i]
+		i = parent
+	}
 }
 
-func (h *packetHeap) Push(x any) {
-	*h = append(*h, x.(scheduledPacket))
-}
-
-func (h *packetHeap) Pop() any {
-	old := *h
-	last := len(old) - 1
-	item := old[last]
-	*h = old[:last]
-	return item
+func (h *packetHeap) pop() scheduledPacket {
+	q := *h
+	last := len(q) - 1
+	top := q[0]
+	q[0] = q[last]
+	q[last] = scheduledPacket{} // drop the reference so the buffer can be collected
+	q = q[:last]
+	for i := 0; ; {
+		left := 2*i + 1
+		if left >= len(q) {
+			break
+		}
+		child := left
+		if right := left + 1; right < len(q) && q.less(right, left) {
+			child = right
+		}
+		if !q.less(child, i) {
+			break
+		}
+		q[i], q[child] = q[child], q[i]
+		i = child
+	}
+	*h = q
+	return top
 }

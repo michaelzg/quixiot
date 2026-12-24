@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -64,7 +66,7 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if maxBytes > 0 {
 		body = http.MaxBytesReader(w, r.Body, maxBytes)
 	}
-	written, err := io.Copy(io.MultiWriter(tmp, hasher), body)
+	written, err := copyAndHash(tmp, hasher, body)
 	if err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
@@ -116,6 +118,38 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// copyBufSize is large enough that a multi-MiB upload is written to disk in
+// a handful of syscalls rather than in io.Copy's default 32 KiB steps.
+const copyBufSize = 256 << 10
+
+var copyBufPool = sync.Pool{New: func() any { return new([copyBufSize]byte) }}
+
+// copyAndHash streams src into dst and h with a pooled buffer. It replaces
+// io.Copy(io.MultiWriter(dst, h), src), which allocated a fresh 32 KiB buffer
+// per request because a MultiWriter offers no ReaderFrom fast path.
+func copyAndHash(dst io.Writer, h hash.Hash, src io.Reader) (int64, error) {
+	buf := copyBufPool.Get().(*[copyBufSize]byte)
+	defer copyBufPool.Put(buf)
+
+	var written int64
+	for {
+		n, rerr := src.Read(buf[:])
+		if n > 0 {
+			h.Write(buf[:n]) // hash.Hash.Write never returns an error
+			if _, werr := dst.Write(buf[:n]); werr != nil {
+				return written, werr
+			}
+			written += int64(n)
+		}
+		if rerr == io.EOF {
+			return written, nil
+		}
+		if rerr != nil {
+			return written, rerr
+		}
+	}
+}
+
 func sanitizeFilename(name string) (string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -126,6 +160,12 @@ func sanitizeFilename(name string) (string, error) {
 	}
 	if name == "." || name == ".." {
 		return "", fmt.Errorf("upload name must not be %q", name)
+	}
+
+	// Fast path: names that are already safe (the normal case) are returned
+	// as-is without building a new string.
+	if safeFilename(name) {
+		return name, nil
 	}
 
 	var b strings.Builder
@@ -148,6 +188,19 @@ func sanitizeFilename(name string) (string, error) {
 		return "", fmt.Errorf("upload name %q has no safe filename content", name)
 	}
 	return safe, nil
+}
+
+func safeFilename(name string) bool {
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case c == '.', c == '-', c == '_':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func (h Handler) logger() *slog.Logger {
