@@ -284,7 +284,7 @@ for profile in "${PROFILES[@]}"; do
 	curl -fsS "http://$PROXY_METRICS_ADDR/metrics" >"$run_dir/proxy.metrics"
 	curl -fsS "http://$CLIENT_METRICS_ADDR/metrics" >"$run_dir/client.metrics"
 
-	reconnects="$(metric_value "$run_dir/client.metrics" quixiot_client_reconnects_total)"
+	reconnects="$(metric_value "$run_dir/client.metrics" 'quixiot_client_reconnects_total{transport="quic"}')"
 	if ! awk -v reconnects="$reconnects" 'BEGIN { exit !(reconnects <= 0.5) }'; then
 		echo "verify: reconnect counter too high for $profile: $reconnects" >&2
 		exit 1
