@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/quic-go/quic-go"
 
 	"quixiot/internal/metrics"
@@ -58,6 +59,11 @@ type PubSubSession struct {
 	writeMu         sync.Mutex
 	closeOnce       sync.Once
 	incomingCloseMu sync.Once
+
+	// Message counters, cached so each message does not hash its labels and
+	// lock the CounterVec. One map (topic -> prometheus.Counter) for each
+	// surface and direction; topics per device are few and fixed.
+	counters [4]sync.Map
 }
 
 func (c *Client) ConnectPubSub(ctx context.Context, clientID string) (*PubSubSession, error) {
@@ -107,11 +113,8 @@ func (p *PubSubSession) Unsubscribe(ctx context.Context, topic string) error {
 }
 
 func (p *PubSubSession) PublishStream(ctx context.Context, topic string, payload []byte) error {
-	if err := p.writeControl(ctx, wire.Frame{
-		Kind:    wire.KindPub,
-		Topic:   topic,
-		Payload: append([]byte(nil), payload...),
-	}); err != nil {
+	// writeControl encodes synchronously, so payload need not be copied.
+	if err := p.writeControl(ctx, wire.Frame{Kind: wire.KindPub, Topic: topic, Payload: payload}); err != nil {
 		return err
 	}
 	p.count(SurfaceStream, "out", topic)
@@ -119,11 +122,9 @@ func (p *PubSubSession) PublishStream(ctx context.Context, topic string, payload
 }
 
 func (p *PubSubSession) PublishDatagram(topic string, payload []byte) error {
-	frame := wire.Frame{
-		Kind:    wire.KindPub,
-		Topic:   topic,
-		Payload: append([]byte(nil), payload...),
-	}
+	// Both ways of sending encode the frame, and so copy payload, before they
+	// return; no pre-copy needed.
+	frame := wire.Frame{Kind: wire.KindPub, Topic: topic, Payload: payload}
 	if p.conn != nil {
 		// TCP has no datagrams: telemetry waits its turn on the one stream.
 		if err := p.conn.WriteFrame(p.connCtx, frame); err != nil {
@@ -147,9 +148,23 @@ func (p *PubSubSession) PublishDatagram(topic string, payload []byte) error {
 }
 
 func (p *PubSubSession) count(surface Surface, direction, topic string) {
-	if p.metrics != nil {
-		p.metrics.PubSubMessages.WithLabelValues(string(surface), direction, metrics.TopicKind(topic)).Inc()
+	if p.metrics == nil {
+		return
 	}
+	i := 0
+	if surface == SurfaceStream {
+		i += 2
+	}
+	if direction == "out" {
+		i++
+	}
+	if c, ok := p.counters[i].Load(topic); ok {
+		c.(prometheus.Counter).Inc()
+		return
+	}
+	c := p.metrics.PubSubMessages.WithLabelValues(string(surface), direction, metrics.TopicKind(topic))
+	p.counters[i].Store(topic, c)
+	c.Inc()
 }
 
 func (p *PubSubSession) Messages() <-chan PubSubMessage {
@@ -213,7 +228,9 @@ func (p *PubSubSession) readDatagrams() {
 			}
 			return
 		}
-		frame, err := wire.Decode(data)
+		// The datagram buffer is ours (quic-go allocates one per datagram),
+		// so decode without copying the payload.
+		frame, err := wire.DecodeOwned(data)
 		if err != nil {
 			p.logger.Warn("drop invalid pubsub datagram", "error", err)
 			continue
@@ -252,9 +269,12 @@ func (p *PubSubSession) deliver(frame wire.Frame, surface Surface) {
 	if frame.Kind != wire.KindPub {
 		return
 	}
+	// Every reader passes frames whose payload buffer belongs to this message
+	// alone (a fresh datagram, or a buffer read for the frame), so the payload
+	// is handed over without another copy.
 	msg := PubSubMessage{
 		Topic:   frame.Topic,
-		Payload: append([]byte(nil), frame.Payload...),
+		Payload: frame.Payload,
 		Surface: surface,
 	}
 	p.count(surface, "in", frame.Topic)

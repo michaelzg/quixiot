@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 	"github.com/quic-go/webtransport-go"
@@ -61,6 +63,11 @@ type Server struct {
 	closeOnce  sync.Once
 }
 
+type httpRouteKey struct {
+	method, route string
+	status        int
+}
+
 // app is what every transport's server shares: the handlers, the broker
 // and the metrics. Only how requests arrive differs.
 type app struct {
@@ -71,7 +78,18 @@ type app struct {
 	version   string
 	startedAt time.Time
 	reqSeq    uint64
-	surface   string // server_bytes_total surface label of HTTP bodies: h3, h2 or h1
+
+	// stateBodyPrefix is every /state response up to the uptime value, the
+	// only field that changes between requests.
+	stateBodyPrefix []byte
+
+	// HTTP metric children, resolved lazily per (method, route, status) and
+	// cached so a request does not format the status code and hash three
+	// label values inside the HistogramVec.
+	httpDurations sync.Map // httpRouteKey -> prometheus.Observer
+	// Bytes of HTTP bodies, under this transport's surface label (h3, h2 or
+	// h1). Nil when metrics are disabled.
+	bytesIn, bytesOut prometheus.Counter
 }
 
 type stateResponse struct {
@@ -149,6 +167,7 @@ func New(opts Options) (*Server, error) {
 }
 
 // newApp prepares the upload directory and the state every server shares.
+// surface labels the bytes of HTTP bodies in server_bytes_total.
 func newApp(log *slog.Logger, version string, startedAt time.Time, uploadDir string, uploadMaxBytes int64, m *metrics.ServerMetrics, surface string) (*app, error) {
 	if log == nil {
 		log = slog.Default()
@@ -180,15 +199,24 @@ func newApp(log *slog.Logger, version string, startedAt time.Time, uploadDir str
 	if startedAt.IsZero() {
 		startedAt = time.Now().UTC()
 	}
-	return &app{
-		broker:    broker.New(log, m),
-		metrics:   m,
-		uploads:   uploads,
-		logger:    log,
-		version:   version,
-		startedAt: startedAt,
-		surface:   surface,
-	}, nil
+	statePrefix, err := renderStatePrefix(version, startedAt)
+	if err != nil {
+		return nil, err
+	}
+	a := &app{
+		broker:          broker.New(log, m),
+		metrics:         m,
+		uploads:         uploads,
+		logger:          log,
+		version:         version,
+		startedAt:       startedAt,
+		stateBodyPrefix: statePrefix,
+	}
+	if m != nil {
+		a.bytesIn = m.Bytes.WithLabelValues(surface, "in")
+		a.bytesOut = m.Bytes.WithLabelValues(surface, "out")
+	}
+	return a, nil
 }
 
 // mux routes the polls, uploads and metrics. Each server adds its own pubsub route.
@@ -277,34 +305,82 @@ func quicConfig() *quic.Config {
 }
 
 func (s *app) handleState(w http.ResponseWriter, r *http.Request) {
-	reqLog := s.requestLogger(r)
-	resp := stateResponse{
-		Version:      s.version,
-		StartedAt:    s.startedAt,
-		UptimeMillis: time.Since(s.startedAt).Milliseconds(),
-	}
-	if err := writeJSON(w, http.StatusOK, resp); err != nil {
-		reqLog.Error("write state response", "error", err)
+	uptime := time.Since(s.startedAt).Milliseconds()
+	body := make([]byte, 0, len(s.stateBodyPrefix)+24)
+	body = append(body, s.stateBodyPrefix...)
+	body = strconv.AppendInt(body, uptime, 10)
+	body = append(body, "}\n"...)
+	if err := writeJSONBytes(w, http.StatusOK, body); err != nil {
+		s.requestLogger(r).Error("write state response", "error", err)
 		return
 	}
-	reqLog.Debug("served state", "uptime_millis", resp.UptimeMillis)
+	// Build the request-scoped logger only when the record will be emitted:
+	// logger.With clones the handler and boxes four attributes per call.
+	if s.logger.Enabled(r.Context(), slog.LevelDebug) {
+		s.requestLogger(r).Debug("served state", "uptime_millis", uptime)
+	}
+}
+
+// renderStatePrefix renders stateResponse up to the uptime value. It uses
+// encoding/json so that escaping matches exactly.
+func renderStatePrefix(version string, startedAt time.Time) ([]byte, error) {
+	full, err := json.Marshal(stateResponse{Version: version, StartedAt: startedAt})
+	if err != nil {
+		return nil, fmt.Errorf("server: render state: %w", err)
+	}
+	return bytes.TrimSuffix(full, []byte("0}")), nil
 }
 
 func (s *app) handleConfig(w http.ResponseWriter, r *http.Request) {
 	clientID := r.PathValue("clientID")
-	reqLog := s.requestLogger(r).With("client_id", clientID)
-	resp := configResponse{
-		ClientID:            clientID,
-		DesiredRole:         "poller",
-		PollIntervalSeconds: defaultPollIntervalSeconds,
-		TelemetryTopic:      fmt.Sprintf("clients/%s/telemetry", clientID),
-		CommandTopic:        fmt.Sprintf("clients/%s/commands", clientID),
-	}
-	if err := writeJSON(w, http.StatusOK, resp); err != nil {
-		reqLog.Error("write config response", "error", err)
+	body := appendConfigJSON(make([]byte, 0, 160+3*len(clientID)), clientID)
+	if err := writeJSONBytes(w, http.StatusOK, body); err != nil {
+		s.requestLogger(r).Error("write config response", "error", err, "client_id", clientID)
 		return
 	}
-	reqLog.Debug("served config")
+	if s.logger.Enabled(r.Context(), slog.LevelDebug) {
+		s.requestLogger(r).Debug("served config", "client_id", clientID)
+	}
+}
+
+// appendConfigJSON renders the /config body. IDs made only of characters
+// that encoding/json emits verbatim are spliced in directly; anything else
+// falls back to encoding/json so escaping is always identical.
+func appendConfigJSON(dst []byte, clientID string) []byte {
+	if !jsonVerbatim(clientID) {
+		var buf bytes.Buffer
+		_ = json.NewEncoder(&buf).Encode(configResponse{
+			ClientID:            clientID,
+			DesiredRole:         "poller",
+			PollIntervalSeconds: defaultPollIntervalSeconds,
+			TelemetryTopic:      "clients/" + clientID + "/telemetry",
+			CommandTopic:        "clients/" + clientID + "/commands",
+		})
+		return append(dst, buf.Bytes()...)
+	}
+	dst = append(dst, `{"client_id":"`...)
+	dst = append(dst, clientID...)
+	dst = append(dst, `","desired_role":"poller","poll_interval_seconds":`...)
+	dst = strconv.AppendInt(dst, defaultPollIntervalSeconds, 10)
+	dst = append(dst, `,"telemetry_topic":"clients/`...)
+	dst = append(dst, clientID...)
+	dst = append(dst, `/telemetry","command_topic":"clients/`...)
+	dst = append(dst, clientID...)
+	dst = append(dst, "/commands\"}\n"...)
+	return dst
+}
+
+// jsonVerbatim reports whether encoding/json would copy s into a string
+// literal unchanged (printable ASCII other than quote, backslash and the
+// HTML-escaped <, >, &).
+func jsonVerbatim(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c >= 0x7f || c == '"' || c == '\\' || c == '<' || c == '>' || c == '&' {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) handlePubSub(w http.ResponseWriter, r *http.Request) {
@@ -321,15 +397,24 @@ func (s *app) instrumentHTTP(next http.Handler) http.Handler {
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(rec, r)
 
-		path := routeLabel(r)
-		s.metrics.HTTPDuration.WithLabelValues(r.Method, path, strconv.Itoa(rec.status)).Observe(time.Since(start).Seconds())
+		s.httpDuration(r.Method, routeLabel(r), rec.status).Observe(time.Since(start).Seconds())
 		if r.ContentLength > 0 {
-			s.metrics.Bytes.WithLabelValues(s.surface, "in").Add(float64(r.ContentLength))
+			s.bytesIn.Add(float64(r.ContentLength))
 		}
 		if rec.bytes > 0 {
-			s.metrics.Bytes.WithLabelValues(s.surface, "out").Add(float64(rec.bytes))
+			s.bytesOut.Add(float64(rec.bytes))
 		}
 	})
+}
+
+func (s *app) httpDuration(method, route string, status int) prometheus.Observer {
+	key := httpRouteKey{method: method, route: route, status: status}
+	if obs, ok := s.httpDurations.Load(key); ok {
+		return obs.(prometheus.Observer)
+	}
+	obs := s.metrics.HTTPDuration.WithLabelValues(method, route, strconv.Itoa(status))
+	s.httpDurations.Store(key, obs)
+	return obs
 }
 
 func routeLabel(r *http.Request) string {
@@ -426,11 +511,12 @@ func (s *app) requestLogger(r *http.Request) *slog.Logger {
 	return logging.RequestAttrs(s.logger, r.Method, r.URL.Path, r.RemoteAddr, reqID)
 }
 
-func writeJSON(w http.ResponseWriter, status int, v any) error {
+// writeJSONBytes writes a pre-rendered JSON body in a single Write.
+func writeJSONBytes(w http.ResponseWriter, status int, body []byte) error {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	if err := json.NewEncoder(w).Encode(v); err != nil {
-		return fmt.Errorf("server: encode JSON: %w", err)
+	if _, err := w.Write(body); err != nil {
+		return fmt.Errorf("server: write JSON: %w", err)
 	}
 	return nil
 }

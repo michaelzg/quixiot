@@ -49,6 +49,9 @@ type Conn interface {
 	ReadFrame(ctx context.Context) (wire.Frame, error)
 	// WriteFrame sends one frame. Concurrent writes are serialized.
 	WriteFrame(ctx context.Context, f wire.Frame) error
+	// WriteStreamFrame sends one frame that wire.AppendStreamFrame encoded.
+	// It only reads framed, so one buffer can go to many Conns.
+	WriteStreamFrame(ctx context.Context, framed []byte) error
 	Close() error
 }
 
@@ -164,20 +167,21 @@ func (c *streamConn) ReadFrame(ctx context.Context) (wire.Frame, error) {
 }
 
 func (c *streamConn) WriteFrame(ctx context.Context, f wire.Frame) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	data, err := wire.Encode(f)
+	framed, err := wire.AppendStreamFrame(nil, f)
 	if err != nil {
 		return err
 	}
+	return c.WriteStreamFrame(ctx, framed)
+}
+
+func (c *streamConn) WriteStreamFrame(ctx context.Context, framed []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	// One Write per frame, so a frame goes out whole and frames never interleave.
-	buf := make([]byte, 0, len(data)+8)
-	buf = quicvarint.Append(buf, uint64(len(data))) // as wire.WriteStreamFrame does
-	buf = append(buf, data...)
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	_, err = c.w.Write(buf)
+	_, err := c.w.Write(framed)
 	return err
 }
 
@@ -245,6 +249,16 @@ func (c wsConn) WriteFrame(ctx context.Context, f wire.Frame) error {
 		return err
 	}
 	return c.c.Write(ctx, websocket.MessageBinary, data)
+}
+
+// WriteStreamFrame leaves the length prefix out: a WebSocket message carries
+// its own length.
+func (c wsConn) WriteStreamFrame(ctx context.Context, framed []byte) error {
+	_, n, err := quicvarint.Parse(framed)
+	if err != nil {
+		return fmt.Errorf("pubsubconn: parse frame length: %w", err)
+	}
+	return c.c.Write(ctx, websocket.MessageBinary, framed[n:])
 }
 
 func (c wsConn) Close() error { return c.c.Close(websocket.StatusNormalClosure, "") }
