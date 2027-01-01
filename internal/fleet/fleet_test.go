@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -178,6 +179,12 @@ func runFleet(t *testing.T, transport, telemetrySurface string, connsPerDevice m
 	}
 	if got := testutil.ToFloat64(fm.DevicesConnected); got != 0 {
 		t.Errorf("connected after shutdown = %v, want 0", got)
+	}
+	// Requests the devices called off while stopping are not failures.
+	for _, role := range []string{"poll", "upload"} {
+		if got := testutil.ToFloat64(cm.Failures.WithLabelValues(role)); got != 0 {
+			t.Errorf("%s failures after shutdown = %v, want 0", role, got)
+		}
 	}
 }
 
@@ -411,6 +418,68 @@ func TestRunRejectsUnknownTransport(t *testing.T) {
 	cfg.Transport = "sctp"
 	if err := fleet.Run(context.Background(), cfg); err == nil {
 		t.Fatal("Run: expected error for transport sctp")
+	}
+}
+
+// When the server goes away every device must stop counting as connected, and
+// when it returns every device must reconnect and publish again.
+func TestFleetRecoversFromServerRestart(t *testing.T) {
+	quiet := slog.New(slog.DiscardHandler)
+	paths, err := tlsutil.GenerateLocal(t.TempDir(), []string{"127.0.0.1"}, time.Hour)
+	if err != nil {
+		t.Fatalf("GenerateLocal: %v", err)
+	}
+	start := func(addr string) (string, func()) {
+		tlsConf, err := tlsutil.LoadServerTLS(paths.Server, paths.ServerKey)
+		if err != nil {
+			t.Fatalf("LoadServerTLS: %v", err)
+		}
+		pc, err := net.ListenPacket("udp", addr)
+		if err != nil {
+			t.Fatalf("ListenPacket: %v", err)
+		}
+		srv, err := server.New(server.Options{PacketConn: pc, TLSConfig: tlsConf, Logger: quiet, UploadDir: t.TempDir()})
+		if err != nil {
+			t.Fatalf("server.New: %v", err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- srv.Serve(ctx) }()
+		var once sync.Once
+		stop := func() { once.Do(func() { cancel(); <-done; _ = srv.Close(); _ = pc.Close() }) }
+		t.Cleanup(stop)
+		return pc.LocalAddr().String(), stop
+	}
+	addr, stop := start("127.0.0.1:0")
+
+	cm := metrics.NewClient(metrics.TransportQUIC)
+	fm := metrics.NewFleet(cm.Registry)
+	cfg := fleet.Defaults()
+	cfg.ServerURL, cfg.CAFile = "https://"+addr, paths.CA
+	cfg.Count, cfg.SiteSize, cfg.Ramp = 4, 2, 0
+	cfg.PollInterval, cfg.UploadSize = 100*time.Millisecond, 1<<10
+	cfg.TelemetryInterval, cfg.CommandInterval = 50*time.Millisecond, 200*time.Millisecond
+	cfg.RetryMin, cfg.RetryMax = 50*time.Millisecond, 500*time.Millisecond
+	cfg.Logger, cfg.Metrics, cfg.Fleet = quiet, cm, fm
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- fleet.Run(ctx, cfg) }()
+	defer func() { cancel(); <-done }()
+
+	connected := func() float64 { return testutil.ToFloat64(fm.DevicesConnected) }
+	received := cm.PubSubMessages.WithLabelValues("datagram", "in", "telemetry")
+	waitFor(t, 15*time.Second, "all devices connected", func() bool { return connected() == 4 })
+	stop()
+	// Usually at once. But a device that misses the server's goodbye notices only
+	// when QUIC's 45 s idle timeout runs out.
+	waitFor(t, 60*time.Second, "all devices counted out", func() bool { return connected() == 0 })
+	start(addr)
+	waitFor(t, 30*time.Second, "all devices back", func() bool { return connected() == 4 })
+	before := testutil.ToFloat64(received)
+	waitFor(t, 15*time.Second, "telemetry flowing again", func() bool { return testutil.ToFloat64(received) >= before+20 })
+	if got := testutil.ToFloat64(cm.Reconnects); got < 4 {
+		t.Errorf("reconnects = %v, want at least one per device", got)
 	}
 }
 

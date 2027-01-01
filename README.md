@@ -148,7 +148,7 @@ Open Grafana at <http://127.0.0.1:3000/d/quixiot-overview> (admin / admin; anony
 7. **QUIC against TCP**: a placeholder for a TCP fleet
 8. **Proxy internals** and a collapsed **Glossary**
 
-The only variable is `direction`. Metrics carry no per-device labels: the fleet is one Prometheus target, and sites are the finest breakdown. The **WebSocket fleet** dashboard (<http://127.0.0.1:3000/d/quixiot-ws>) is described [below](#websocket-fleet-1000-mutual-tls-connections).
+The only variable is `direction`. Percentiles are interpolated from histogram buckets, 10–30% wide above 10 ms, so read them as accurate to about that, not to the millisecond. Metrics carry no per-device labels: the fleet is one Prometheus target, and sites are the finest breakdown. The **WebSocket fleet** dashboard (<http://127.0.0.1:3000/d/quixiot-ws>) is described [below](#websocket-fleet-1000-mutual-tls-connections).
 
 Prometheus is also bounded by time and size (`PROM_RETENTION=1d`,
 `PROM_RETENTION_SIZE=1GB` by default). Tear it down (data volumes survive —
@@ -166,7 +166,7 @@ make grafana-status  # ps for the two containers
 `make grafana` also starts a small nginx container serving `deploy/flow/index.html` at <http://127.0.0.1:8090/> (`FLOW_PORT` overrides the port). It is a newspaper-style explainer drawn with D3 from live Prometheus data. Every figure shows a whole fleet, and each section makes one point before the next begins:
 
 - **The QUIC fleet**: a headline written from the current numbers, and a figure that draws all 1000 devices as squares, one row per site, sending packets through the proxy to the server. The share of dots that falls into the "dropped" pile is the observed loss; squares blink red when a device reconnects
-- **The network does what the profile says**: configured vs observed for every impairment setting, bandwidth per device
+- **The network does what the profile says**: configured vs observed for every impairment setting, bandwidth per device. Duplicates and reorders are shares of the packets that were not dropped, because the proxy rolls for them after the drop
 - **Lost packets cost time, not answers**: a histogram of every poll's duration, with two round trips, the median and the slowest 1% marked
 - **Datagrams are never resent**: the share of telemetry (datagrams) and commands (streams) that arrive, against the expected (1 − p)², and what resending costs streams in latency
 - **A second fleet: 1000 devices on WebSockets**, when `make ws-up` is running: every device, its site, reconnects, each message type's rate and latency, and what one TCP + TLS 1.3 + WebSocket connect costs
@@ -289,7 +289,7 @@ Each session's hub writer drains a bounded queue. When a device can't keep up, i
 
 ### Reading the report
 
-`wsfleet` prints a progress line every 5s and a report at the end. Then `ws-sim` prints the hub's own tally so the two sides can be compared. On a laptop, 1000 devices produce about 1k messages/s upstream and 2.5–3k/s downstream, with sub-millisecond median round trips. The run exits non-zero if a check fails: every device connected at once, ≥ 99% of telemetry acknowledged, site events delivered, and no protocol errors. Readings lost because churn deliberately cut a session are listed separately and not counted against the 99%.
+`wsfleet` prints a progress line every 5s and a report at the end. Then `ws-sim` prints the hub's own tally so the two sides can be compared. On a laptop, 1000 devices produce about 1k messages/s upstream and 2.5–3k/s downstream, with sub-millisecond median round trips. The run exits non-zero if a check fails: every device connected at once, ≥ 99% of telemetry acknowledged, at least one site event delivered, and no protocol errors. Readings lost because churn deliberately cut a session are listed separately and not counted against the 99%.
 
 Under churn, the sender's and receiver's counts can differ by a few messages. A successful write only means the kernel accepted the bytes, and a device that drops its socket loses whatever was still in flight. That gap is why the protocol has acks.
 
@@ -300,7 +300,7 @@ Knobs (Make variable → flag): `WS_COUNT` (`--count`), `WS_RAMP` (`--ramp`), `W
 ## Make Targets
 
 - `make build`: build `bin/server`, `bin/client`, `bin/proxy`, `bin/fleet`, `bin/wsserver`, `bin/wsfleet`
-- `make certs`: generate the local CA and server leaf
+- `make certs`: generate the local CA and server leaf, or keep them if they are still valid (`bin/server --gen-certs --force-certs` starts over)
 - `make run-server`: run the server with local certs (plain metrics on `127.0.0.1:9103`)
 - `make run-proxy PROFILE=cellular-lte`: run the proxy (metrics on `127.0.0.1:9104`)
 - `make run-client ROLE=mixed`: run one device through the proxy, for debugging (metrics on `127.0.0.1:9105`, not scraped, so dashboards show only the fleet)

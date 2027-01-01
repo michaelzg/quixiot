@@ -216,7 +216,10 @@ func (s *Session) enqueueDatagram(item outbound) {
 		return
 	default:
 		select {
-		case <-s.outDatagram:
+		case old := <-s.outDatagram:
+			if s.broker != nil && s.broker.metrics != nil {
+				s.broker.metrics.PubSubDrops.WithLabelValues("wt_datagram", metrics.TopicKind(old.topic), "queue_full").Inc()
+			}
 		default:
 		}
 		select {

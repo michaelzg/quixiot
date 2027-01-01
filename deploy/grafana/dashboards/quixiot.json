@@ -253,7 +253,7 @@
       "id": 12,
       "type": "canvas",
       "title": "How traffic flows: 1,000 devices → impairment proxy → server (live)",
-      "description": "Data-driven system diagram. Every number is a live Prometheus query; nothing is hard-coded except the layout.\n\n- **Proxy table**: the *configured* impairment of the loaded profile (`quixiot_proxy_profile_setting`) next to what the proxy *observed* doing over the last minute (drop/dup/reorder counters, enforced-delay p50/p95, bytes/s).\n- **Line colour**: post-impairment links are coloured by the observed loss ratio in that direction.\n- **Bandwidth per device**: the fleet's bytes per second divided by the proxy's flows, next to the cap on each flow.\n- **Dashed lines**: Prometheus scrapes; they turn red if a target is down.\n\nThe live page at http://127.0.0.1:8090/ draws the same fleet with D3.",
+      "description": "Data-driven system diagram. Every number is a live Prometheus query; nothing is hard-coded except the layout.\n\n- **Proxy table**: the *configured* impairment of the loaded profile (`quixiot_proxy_profile_setting`) next to what the proxy *observed* doing over the last minute (drop/dup/reorder counters, enforced-delay p50/p95, bytes/s). Configured delay is what the latency plus evenly spread jitter should give at p50 and p95, before any reorder hold; the observed one is estimated from histogram buckets, so it can be up to 10% off.\n- **Line colour**: post-impairment links are coloured by the observed loss ratio in that direction.\n- **Bandwidth per device**: the fleet's bytes per second divided by the proxy's flows, next to the cap on each flow.\n- **Dashed lines**: Prometheus scrapes; they turn red if a target is down.\n\nThe live page at http://127.0.0.1:8090/ draws the same fleet with D3.",
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
@@ -275,7 +275,7 @@
         {
           "refId": "dup",
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "(sum by (direction) (rate(quixiot_proxy_duplicated_total[1m])) or sum by (direction) (rate(quixiot_proxy_packets_total[1m])) * 0) / sum by (direction) (rate(quixiot_proxy_packets_total[1m]))",
+          "expr": "(sum by (direction) (rate(quixiot_proxy_duplicated_total[1m])) or sum by (direction) (rate(quixiot_proxy_packets_total[1m])) * 0) / (sum by (direction) (rate(quixiot_proxy_packets_total[1m])) - (sum by (direction) (rate(quixiot_proxy_dropped_total[1m])) or sum by (direction) (rate(quixiot_proxy_packets_total[1m])) * 0))",
           "legendFormat": "obs_{{direction}}_duplicate_ratio",
           "instant": true,
           "range": false
@@ -283,7 +283,7 @@
         {
           "refId": "reo",
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "(sum by (direction) (rate(quixiot_proxy_reordered_total[1m])) or sum by (direction) (rate(quixiot_proxy_packets_total[1m])) * 0) / sum by (direction) (rate(quixiot_proxy_packets_total[1m]))",
+          "expr": "(sum by (direction) (rate(quixiot_proxy_reordered_total[1m])) or sum by (direction) (rate(quixiot_proxy_packets_total[1m])) * 0) / (sum by (direction) (rate(quixiot_proxy_packets_total[1m])) - (sum by (direction) (rate(quixiot_proxy_dropped_total[1m])) or sum by (direction) (rate(quixiot_proxy_packets_total[1m])) * 0))",
           "legendFormat": "obs_{{direction}}_reorder_ratio",
           "instant": true,
           "range": false
@@ -371,8 +371,24 @@
         {
           "refId": "rtt",
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "histogram_quantile(0.5, sum by (le) (rate(quixiot_client_rtt_seconds_bucket{job=\"quixiot-fleet\"}[1m])))",
-          "legendFormat": "client_rtt_p50_seconds",
+          "expr": "1000 * histogram_quantile(0.5, sum by (le) (rate(quixiot_client_rtt_seconds_bucket{job=\"quixiot-fleet\"}[1m])))",
+          "legendFormat": "client_rtt_p50_ms",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "expp50",
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "quixiot_proxy_profile_setting{setting=\"latency_seconds\"} + ignoring(setting) 0.5 * quixiot_proxy_profile_setting{setting=\"jitter_seconds\"}",
+          "legendFormat": "exp_{{direction}}_p50_seconds",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "expp95",
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "quixiot_proxy_profile_setting{setting=\"latency_seconds\"} + ignoring(setting) 0.95 * quixiot_proxy_profile_setting{setting=\"jitter_seconds\"}",
+          "legendFormat": "exp_{{direction}}_p95_seconds",
           "instant": true,
           "range": false
         },
@@ -485,7 +501,7 @@
             ]
           },
           {"matcher": {"id": "byRegexp", "options": ".*_seconds$"}, "properties": [{"id": "unit", "value": "s"}, {"id": "decimals", "value": 0}]},
-          {"matcher": {"id": "byRegexp", "options": "client_rtt_p50_seconds"}, "properties": [{"id": "unit", "value": "s"}, {"id": "decimals", "value": 0}]},
+          {"matcher": {"id": "byRegexp", "options": "client_rtt_p50_ms"}, "properties": [{"id": "unit", "value": "suffix: ms"}, {"id": "decimals", "value": 0}]},
           {"matcher": {"id": "byRegexp", "options": ".*bytes_per_second$"}, "properties": [{"id": "unit", "value": "Bps"}, {"id": "decimals", "value": 1}]},
           {
             "matcher": {"id": "byRegexp", "options": "cfg_.*_bandwidth_bytes_per_second"},
@@ -640,7 +656,7 @@
               "type": "metric-value",
               "name": "fleet rtt",
               "config": {
-                "text": {"mode": "field", "field": "client_rtt_p50_seconds", "fixed": ""},
+                "text": {"mode": "field", "field": "client_rtt_p50_ms", "fixed": ""},
                 "color": {"fixed": "text"},
                 "size": 14,
                 "align": "center",
@@ -876,8 +892,8 @@
             },
             {
               "type": "text",
-              "name": "row latency · p50",
-              "config": {"text": {"mode": "fixed", "fixed": "latency · p50"}, "color": {"fixed": "#8e8e8e"}, "size": 12, "align": "left", "valign": "middle"},
+              "name": "row delay · p50",
+              "config": {"text": {"mode": "fixed", "fixed": "delay · p50"}, "color": {"fixed": "#8e8e8e"}, "size": 12, "align": "left", "valign": "middle"},
               "background": {"color": {"fixed": "transparent"}},
               "border": {"color": {"fixed": "transparent"}, "width": 0},
               "constraint": {"horizontal": "scale", "vertical": "scale"},
@@ -885,10 +901,10 @@
             },
             {
               "type": "metric-value",
-              "name": "cfg_to_server_latency_seconds",
+              "name": "exp_to_server_p50_seconds",
               "config": {
-                "text": {"mode": "field", "field": "cfg_to_server_latency_seconds", "fixed": ""},
-                "color": {"fixed": "text", "field": "cfg_to_server_latency_seconds"},
+                "text": {"mode": "field", "field": "exp_to_server_p50_seconds", "fixed": ""},
+                "color": {"fixed": "text", "field": "exp_to_server_p50_seconds"},
                 "size": 13,
                 "align": "center",
                 "valign": "middle"
@@ -915,10 +931,10 @@
             },
             {
               "type": "metric-value",
-              "name": "cfg_to_client_latency_seconds",
+              "name": "exp_to_client_p50_seconds",
               "config": {
-                "text": {"mode": "field", "field": "cfg_to_client_latency_seconds", "fixed": ""},
-                "color": {"fixed": "text", "field": "cfg_to_client_latency_seconds"},
+                "text": {"mode": "field", "field": "exp_to_client_p50_seconds", "fixed": ""},
+                "color": {"fixed": "text", "field": "exp_to_client_p50_seconds"},
                 "size": 13,
                 "align": "center",
                 "valign": "middle"
@@ -945,8 +961,8 @@
             },
             {
               "type": "text",
-              "name": "row jitter · p95",
-              "config": {"text": {"mode": "fixed", "fixed": "jitter · p95"}, "color": {"fixed": "#8e8e8e"}, "size": 12, "align": "left", "valign": "middle"},
+              "name": "row delay · p95",
+              "config": {"text": {"mode": "fixed", "fixed": "delay · p95"}, "color": {"fixed": "#8e8e8e"}, "size": 12, "align": "left", "valign": "middle"},
               "background": {"color": {"fixed": "transparent"}},
               "border": {"color": {"fixed": "transparent"}, "width": 0},
               "constraint": {"horizontal": "scale", "vertical": "scale"},
@@ -954,10 +970,10 @@
             },
             {
               "type": "metric-value",
-              "name": "cfg_to_server_jitter_seconds",
+              "name": "exp_to_server_p95_seconds",
               "config": {
-                "text": {"mode": "field", "field": "cfg_to_server_jitter_seconds", "fixed": ""},
-                "color": {"fixed": "text", "field": "cfg_to_server_jitter_seconds"},
+                "text": {"mode": "field", "field": "exp_to_server_p95_seconds", "fixed": ""},
+                "color": {"fixed": "text", "field": "exp_to_server_p95_seconds"},
                 "size": 13,
                 "align": "center",
                 "valign": "middle"
@@ -984,10 +1000,10 @@
             },
             {
               "type": "metric-value",
-              "name": "cfg_to_client_jitter_seconds",
+              "name": "exp_to_client_p95_seconds",
               "config": {
-                "text": {"mode": "field", "field": "cfg_to_client_jitter_seconds", "fixed": ""},
-                "color": {"fixed": "text", "field": "cfg_to_client_jitter_seconds"},
+                "text": {"mode": "field", "field": "exp_to_client_p95_seconds", "fixed": ""},
+                "color": {"fixed": "text", "field": "exp_to_client_p95_seconds"},
                 "size": 13,
                 "align": "center",
                 "valign": "middle"
@@ -1744,19 +1760,19 @@
     {
       "id": 18,
       "type": "timeseries",
-      "title": "Duplicated and reordered",
-      "description": "Share of packets the proxy duplicated or released out of order, by direction.",
+      "title": "Duplicated and held to reorder",
+      "description": "Share of the packets the proxy did not drop that it duplicated, or held back so a later packet could overtake them, by direction. On a quiet flow a held packet may be released before another arrives, so this is an upper bound on real reordering.",
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (direction) (rate(quixiot_proxy_duplicated_total{direction=~\"$direction\"}[$__rate_interval])) / sum by (direction) (rate(quixiot_proxy_packets_total{direction=~\"$direction\"}[$__rate_interval]))",
+          "expr": "sum by (direction) (rate(quixiot_proxy_duplicated_total{direction=~\"$direction\"}[$__rate_interval])) / (sum by (direction) (rate(quixiot_proxy_packets_total{direction=~\"$direction\"}[$__rate_interval])) - (sum by (direction) (rate(quixiot_proxy_dropped_total{direction=~\"$direction\"}[$__rate_interval])) or sum by (direction) (rate(quixiot_proxy_packets_total{direction=~\"$direction\"}[$__rate_interval])) * 0))",
           "legendFormat": "duplicated {{direction}}"
         },
         {
           "refId": "B",
-          "expr": "sum by (direction) (rate(quixiot_proxy_reordered_total{direction=~\"$direction\"}[$__rate_interval])) / sum by (direction) (rate(quixiot_proxy_packets_total{direction=~\"$direction\"}[$__rate_interval]))",
-          "legendFormat": "reordered {{direction}}"
+          "expr": "sum by (direction) (rate(quixiot_proxy_reordered_total{direction=~\"$direction\"}[$__rate_interval])) / (sum by (direction) (rate(quixiot_proxy_packets_total{direction=~\"$direction\"}[$__rate_interval])) - (sum by (direction) (rate(quixiot_proxy_dropped_total{direction=~\"$direction\"}[$__rate_interval])) or sum by (direction) (rate(quixiot_proxy_packets_total{direction=~\"$direction\"}[$__rate_interval])) * 0))",
+          "legendFormat": "held to reorder {{direction}}"
         }
       ],
       "fieldConfig": {
@@ -1818,7 +1834,7 @@
       "title": "",
       "options": {
         "mode": "markdown",
-        "content": "QUIC numbers every packet and acknowledges what arrives, so a lost packet is noticed and its contents are sent again while the connection carries on. **Reconnects should stay at 0** on every profile; handshakes happen only while the fleet ramps up."
+        "content": "QUIC numbers every packet and acknowledges what arrives, so a lost packet is noticed and its stream data is sent again while the connection carries on. **Reconnects should stay at 0** on every profile; handshakes happen only while the fleet ramps up."
       },
       "gridPos": {"x": 0, "y": 49, "w": 24, "h": 2}
     },
@@ -1897,7 +1913,7 @@
       "id": 27,
       "type": "heatmap",
       "title": "Poll time, every poll",
-      "description": "How long each state poll took, measured by the devices. The dense band is polls that lost nothing; the smear above it is polls that waited for a resend.",
+      "description": "How long each state poll took, measured by the devices. The dense band is polls that lost nothing; the smear above it is polls that waited for a resend or shared the connection with an upload.",
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
@@ -2005,17 +2021,17 @@
       "id": 31,
       "type": "timeseries",
       "title": "Server request time",
-      "description": "Median and 99th percentile of the server's own handling time, by path. Compare with the device-side times: the gap is the network.",
+      "description": "Median and 99th percentile of the time in the server's handlers, by path. For `/state` and `/config` the gap to the device-side poll time is the network and queueing. `/files` includes receiving the body, so it contains network time. Pubsub sessions are left out: their \"request\" lasts as long as the session.",
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.5, sum by (path, le) (rate(quixiot_server_http_request_duration_seconds_bucket{job=\"quixiot-server\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.5, sum by (path, le) (rate(quixiot_server_http_request_duration_seconds_bucket{job=\"quixiot-server\", path!=\"/pubsub\"}[$__rate_interval])))",
           "legendFormat": "p50 {{path}}"
         },
         {
           "refId": "B",
-          "expr": "histogram_quantile(0.99, sum by (path, le) (rate(quixiot_server_http_request_duration_seconds_bucket{job=\"quixiot-server\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.99, sum by (path, le) (rate(quixiot_server_http_request_duration_seconds_bucket{job=\"quixiot-server\", path!=\"/pubsub\"}[$__rate_interval])))",
           "legendFormat": "p99 {{path}}"
         }
       ],
@@ -2140,7 +2156,7 @@
       "id": 37,
       "type": "timeseries",
       "title": "Messages the server dropped",
-      "description": "Messages the server's broker could not deliver, by surface, topic kind and reason. Usually empty: lost datagrams disappear in the network, not here.",
+      "description": "Messages the server's broker could not deliver, by surface, topic kind and reason (`queue_full`: a device's outgoing queue overflowed). Usually empty: lost datagrams disappear in the network, not here.",
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {

@@ -112,12 +112,15 @@ type LatencySummary struct {
 }
 
 func (s histSnapshot) Summary() LatencySummary {
+	// A quantile is its bucket's midpoint, which can lie above the largest
+	// sample; never report a p99 beyond the max.
+	top := time.Duration(s.maxNs)
 	return LatencySummary{
 		Count: s.Count(),
-		P50:   s.Quantile(0.50),
-		P90:   s.Quantile(0.90),
-		P99:   s.Quantile(0.99),
-		Max:   time.Duration(s.maxNs),
+		P50:   min(s.Quantile(0.50), top),
+		P90:   min(s.Quantile(0.90), top),
+		P99:   min(s.Quantile(0.99), top),
+		Max:   top,
 	}
 }
 

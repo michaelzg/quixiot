@@ -54,6 +54,47 @@ func PathsIn(outDir string) Paths {
 	}
 }
 
+// EnsureLocal returns the CA and server leaf in outDir, generating them only if
+// they are missing or unusable: the leaf must match its key, chain to the CA,
+// cover sans and stay valid for another day. Reusing them matters because
+// running clients keep the CA they loaded; a new CA under a restarted server
+// locks them all out. generated reports whether new files were written.
+func EnsureLocal(outDir string, sans []string, validFor time.Duration) (paths Paths, generated bool, err error) {
+	paths = PathsIn(outDir)
+	if localUsable(paths, sans) {
+		return paths, false, nil
+	}
+	paths, err = GenerateLocal(outDir, sans, validFor)
+	return paths, err == nil, err
+}
+
+func localUsable(paths Paths, sans []string) bool {
+	trust, err := LoadClientTrust(paths.CA)
+	if err != nil {
+		return false
+	}
+	pair, err := tls.LoadX509KeyPair(paths.Server, paths.ServerKey)
+	if err != nil {
+		return false
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		return false
+	}
+	if _, err := leaf.Verify(x509.VerifyOptions{Roots: trust.RootCAs, CurrentTime: time.Now().Add(24 * time.Hour)}); err != nil {
+		return false
+	}
+	if sans, err = normalizeSANs(sans); err != nil {
+		return false // let GenerateLocal report it
+	}
+	for _, san := range sans {
+		if leaf.VerifyHostname(san) != nil {
+			return false
+		}
+	}
+	return true
+}
+
 // GenerateLocal creates a self-signed ECDSA P-256 CA and a server leaf signed by
 // it. SAN entries that parse as IPs are added as IP SANs, everything else as DNS
 // SANs. validFor controls the server leaf validity; the CA validity is 10× that,

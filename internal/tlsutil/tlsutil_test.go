@@ -178,3 +178,37 @@ func TestGenerateLocalRestoresKeyPermissions(t *testing.T) {
 	assertMode(paths.ServerKey, 0o600)
 	assertMode(paths.CAKey, 0o600)
 }
+
+func TestEnsureLocalReusesValidCerts(t *testing.T) {
+	dir := t.TempDir()
+	read := func() string {
+		t.Helper()
+		data, err := os.ReadFile(tlsutil.PathsIn(dir).CA)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	ensure := func(want bool, why string, validFor time.Duration, sans ...string) {
+		t.Helper()
+		_, generated, err := tlsutil.EnsureLocal(dir, sans, validFor)
+		if err != nil {
+			t.Fatalf("%s: %v", why, err)
+		}
+		if generated != want {
+			t.Fatalf("%s: generated = %v, want %v", why, generated, want)
+		}
+	}
+	ensure(true, "empty dir", 48*time.Hour, "127.0.0.1")
+	ca := read()
+	ensure(false, "still valid", 48*time.Hour, "127.0.0.1")
+	if read() != ca {
+		t.Fatal("CA changed although the certs were valid")
+	}
+	ensure(true, "new SAN", time.Hour, "127.0.0.1", "localhost")
+	ensure(true, "about to expire", 48*time.Hour, "127.0.0.1", "localhost")
+	if err := os.Remove(tlsutil.PathsIn(dir).ServerKey); err != nil {
+		t.Fatal(err)
+	}
+	ensure(true, "missing key", 48*time.Hour, "127.0.0.1", "localhost")
+}

@@ -51,7 +51,9 @@ func TestBrokerPublishesToSubscribers(t *testing.T) {
 }
 
 func TestSessionDatagramQueueDropsOldest(t *testing.T) {
+	m := metrics.NewServer()
 	sess := &Session{
+		broker:      New(slog.New(slog.DiscardHandler), m),
 		outDatagram: make(chan outbound, 2),
 	}
 
@@ -63,6 +65,9 @@ func TestSessionDatagramQueueDropsOldest(t *testing.T) {
 	got2 := <-sess.outDatagram
 	if string(got1.data) != "second" || string(got2.data) != "third" {
 		t.Fatalf("queue contents: want second/third got %q/%q", got1.data, got2.data)
+	}
+	if got := testutil.ToFloat64(m.PubSubDrops.WithLabelValues("wt_datagram", "other", "queue_full")); got != 1 {
+		t.Fatalf("queue_full drops = %v, want 1", got)
 	}
 }
 

@@ -4,8 +4,8 @@ import "github.com/prometheus/client_golang/prometheus"
 
 // Latency buckets for the WebSocket fleet. Loopback round trips are sub-ms, so
 // DefBuckets (which start at 5 ms) would put everything in the first bucket.
-// 100 µs doubling to ~3.3 s.
-var wsLatencyBuckets = prometheus.ExponentialBuckets(0.0001, 2, 16)
+// 20 µs to 5 s in steps of x1.23, so an interpolated percentile stays close.
+var wsLatencyBuckets = prometheus.ExponentialBucketsRange(0.00002, 5, 61)
 
 // WSServerMetrics instruments the wss:// hub (cmd/wsserver).
 //
@@ -66,7 +66,7 @@ func NewWSServer() *WSServerMetrics {
 		Disconnects: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: namespace,
 			Name:      "ws_server_disconnects_total",
-			Help:      "Ended WebSocket sessions by reason (peer_closed, read_error, ping_timeout, write_failed, replaced, shutdown).",
+			Help:      "Ended WebSocket sessions by reason (peer_closed, connection_lost, ping_timeout, write_failed, replaced, shutdown).",
 		}, []string{"reason"}),
 		TLSHandshakeFailures: prometheus.NewCounter(prometheus.CounterOpts{
 			Namespace: namespace,
@@ -175,7 +175,7 @@ func NewWSFleet() *WSFleetMetrics {
 		Reconnects: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: namespace,
 			Name:      "ws_fleet_reconnects_total",
-			Help:      "Sessions that ended and were redialled, by cause (churn, reboot, server_closed, error).",
+			Help:      "Sessions that ended and were redialled, by cause (churn, reboot, server_closed, connection_lost).",
 		}, []string{"cause"}),
 		Messages: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: namespace,

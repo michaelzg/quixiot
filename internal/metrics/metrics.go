@@ -11,6 +11,16 @@ import (
 
 const namespace = "quixiot"
 
+// Bucket bounds of the proxy's delay and the server's handler times (the
+// client's are LatencyBuckets). histogram_quantile interpolates inside one
+// bucket, so a percentile is only as good as the bucket it lands in: DefBuckets
+// put a proxy delay of 50-100 ms into a single one and misreport it by up to
+// 2x. These keep each bucket narrow; the ratio between bounds is noted.
+var (
+	delayBuckets   = prometheus.ExponentialBucketsRange(0.001, 10, 100)  // x1.10
+	handlerBuckets = prometheus.ExponentialBucketsRange(0.00002, 60, 60) // x1.29
+)
+
 type ServerMetrics struct {
 	Registry *prometheus.Registry
 
@@ -75,6 +85,7 @@ type ProxyMetrics struct {
 	Packets        *prometheus.CounterVec
 	Bytes          *prometheus.CounterVec
 	Drops          *prometheus.CounterVec
+	QueueFull      *prometheus.CounterVec
 	Duplicates     *prometheus.CounterVec
 	Reorders       *prometheus.CounterVec
 	EnforcedDelay  *prometheus.HistogramVec
@@ -100,13 +111,13 @@ func NewServer() *ServerMetrics {
 			Namespace: namespace,
 			Name:      "server_handshake_duration_seconds",
 			Help:      "Observed QUIC handshake duration on the server side.",
-			Buckets:   prometheus.DefBuckets,
+			Buckets:   handlerBuckets,
 		}),
 		HTTPDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Namespace: namespace,
 			Name:      "server_http_request_duration_seconds",
 			Help:      "HTTP/3 handler latency by method, path, and status.",
-			Buckets:   prometheus.DefBuckets,
+			Buckets:   handlerBuckets,
 		}, []string{"method", "path", "status"}),
 		Bytes: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: namespace,
@@ -137,8 +148,8 @@ func NewServer() *ServerMetrics {
 		UploadDuration: prometheus.NewHistogram(prometheus.HistogramOpts{
 			Namespace: namespace,
 			Name:      "server_upload_duration_seconds",
-			Help:      "Observed upload handler duration in seconds.",
-			Buckets:   prometheus.DefBuckets,
+			Help:      "Upload handler duration in seconds, including receiving the body over the network.",
+			Buckets:   handlerBuckets,
 		}),
 		TCPRetransmits: prometheus.NewCounter(prometheus.CounterOpts{
 			Namespace: namespace,
@@ -372,6 +383,11 @@ func NewProxy() *ProxyMetrics {
 			Name:      "proxy_dropped_total",
 			Help:      "Packets dropped by impairments by direction.",
 		}, []string{"direction"}),
+		QueueFull: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "proxy_queue_full_total",
+			Help:      "Packets lost because a session's ingress queue was full: proxy overload, not part of the profile and not counted in proxy_dropped_total.",
+		}, []string{"direction"}),
 		Duplicates: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: namespace,
 			Name:      "proxy_duplicated_total",
@@ -380,13 +396,13 @@ func NewProxy() *ProxyMetrics {
 		Reorders: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: namespace,
 			Name:      "proxy_reordered_total",
-			Help:      "Packets reordered by impairments by direction.",
+			Help:      "Packets held back so a later packet can overtake them, by direction. With no later packet within reorder_hold they arrive late but in order.",
 		}, []string{"direction"}),
 		EnforcedDelay: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Namespace: namespace,
 			Name:      "proxy_enforced_delay_seconds",
-			Help:      "Enforced impairment delay in seconds by direction.",
-			Buckets:   prometheus.DefBuckets,
+			Help:      "Enforced latency, jitter and bandwidth queueing in seconds by direction (a reorder hold comes on top).",
+			Buckets:   delayBuckets,
 		}, []string{"direction"}),
 		ProfileInfo: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Namespace: namespace,
@@ -405,12 +421,14 @@ func NewProxy() *ProxyMetrics {
 		m.Packets,
 		m.Bytes,
 		m.Drops,
+		m.QueueFull,
 		m.Duplicates,
 		m.Reorders,
 		m.EnforcedDelay,
 		m.ProfileInfo,
 		m.ProfileSetting,
 	)
+	m.QueueFull.WithLabelValues("to_server")
 	return m
 }
 

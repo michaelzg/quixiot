@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -147,5 +148,27 @@ func TestConnectPubSubStopsWithItsContext(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("ConnectPubSub still waiting 10 s after its context ended")
+	}
+}
+
+// A delivery stream can arrive while the session closes. Queueing it must not
+// panic, as it would if closing the session closed the queue.
+func TestUniStreamDuringCloseDoesNotPanic(t *testing.T) {
+	for range 200 {
+		ctx, cancel := context.WithCancelCause(context.Background())
+		s := &pubsubTransportSessionImpl{
+			shared: &sharedConn{}, ctx: ctx, cancel: cancel, uniQueue: make(chan *quic.ReceiveStream, 64),
+		}
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			for range 20 {
+				select { // enqueueUniStream without touching a real stream on ctx.Done
+				case <-s.ctx.Done():
+				case s.uniQueue <- nil:
+				}
+			}
+		})
+		s.closeWithCause(context.Canceled)
+		wg.Wait()
 	}
 }

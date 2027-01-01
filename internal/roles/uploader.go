@@ -73,7 +73,7 @@ func (u Uploader) enabled() bool { return u.Enabled == nil || u.Enabled() }
 
 func (u Uploader) failed(ctx context.Context, err error) {
 	u.logger().Error("upload failed", "error", err)
-	if u.Metrics != nil && ctx.Err() == nil {
+	if u.Metrics != nil && isFailure(ctx, err) {
 		u.Metrics.Failures.WithLabelValues("upload").Inc()
 	}
 }

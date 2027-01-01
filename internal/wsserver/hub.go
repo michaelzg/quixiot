@@ -706,6 +706,9 @@ func (h *Hub) onTelemetry(s *session, msg wsproto.Message) {
 	// means readings that left the device but never arrived here.
 	h.seqMu.Lock()
 	last := h.lastSeq[s.id]
+	if msg.ID == 1 {
+		last = 0 // the fleet process restarted and numbers from 1 again
+	}
 	if msg.ID > last {
 		h.lastSeq[s.id] = msg.ID
 	}

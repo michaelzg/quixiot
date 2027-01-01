@@ -244,7 +244,7 @@
       </div>
     </figcaption>
     <svg id="ps" role="img" aria-labelledby="ps-fig-title"></svg>
-    <p class="g-source">Source: the devices’ counts of messages sent and received over the last minute.</p>
+    <p class="g-source">Source: the devices’ counts of messages sent and received over the last minute. Times are estimated from histogram buckets: within about 12% from 10 ms to 2 s, less exact outside that range.</p>
   </figure>
 
   <section class="chapter" aria-labelledby="ws-chapter">
@@ -355,6 +355,9 @@ const REDUCED = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 const P = "quixiot_proxy_packets_total";
 const orZero = (m) => `(sum by (direction) (rate(${m}[1m])) or sum by (direction) (rate(${P}[1m])) * 0)`;
+// The proxy rolls for duplicates and reorders only on packets it did not drop,
+// so those shares are taken of the packets that survived.
+const KEPT = `(sum by (direction) (rate(${P}[1m])) - ${orZero("quixiot_proxy_dropped_total")})`;
 const q = (p, m, by = "", sel = "") => `histogram_quantile(${p}, sum by (${by ? `${by}, ` : ""}le) (rate(${m}_bucket${sel}[1m])))`;
 // The compare containers (job quixiot-cmp) export the same client and server
 // series, so the host fleet's queries name their own jobs.
@@ -366,8 +369,9 @@ const QUERIES = {
   pps: `sum by (direction) (rate(${P}[1m]))`,
   drop: `${orZero("quixiot_proxy_dropped_total")} / sum by (direction) (rate(${P}[1m]))`,
   dropPps: orZero("quixiot_proxy_dropped_total"),
-  dup: `${orZero("quixiot_proxy_duplicated_total")} / sum by (direction) (rate(${P}[1m]))`,
-  reorder: `${orZero("quixiot_proxy_reordered_total")} / sum by (direction) (rate(${P}[1m]))`,
+  dup: `${orZero("quixiot_proxy_duplicated_total")} / ${KEPT}`,
+  reorder: `${orZero("quixiot_proxy_reordered_total")} / ${KEPT}`,
+  overflow: "sum(increase(quixiot_proxy_queue_full_total[1m]))",
   bps: "sum by (direction) (rate(quixiot_proxy_bytes_total[1m]))",
   p50: q(0.5, "quixiot_proxy_enforced_delay_seconds", "direction"),
   p95: q(0.95, "quixiot_proxy_enforced_delay_seconds", "direction"),
@@ -449,7 +453,7 @@ async function load() {
     profile: r.profile[0]?.m.name ?? null,
     hasSettings: r.setting.length > 0,
     cfg, obs,
-    sessions: num(r.sessions),
+    sessions: num(r.sessions), overflow: Math.round(num(r.overflow) ?? 0),
     fleet: {
       on: comp.fleet === 1,
       devices: num(r.devices), connected: num(r.connected), sites: sitesOf(r.sites),
@@ -608,10 +612,11 @@ function writeStory(s) {
 
   let h;
   if (!f.on || !n) h = "No devices are talking to the server right now";
-  else if (f.rec > 0) h = `${count(n)} devices are losing packets, and ${count(f.rec)} connection${f.rec === 1 ? " has" : "s have"} had to be rebuilt`;
-  else if (loss >= 0.01) h = `${count(n)} devices are losing ${loss >= 0.02 ? `${Math.round(loss * 100)}%` : pct(loss)} of their packets. None has lost its connection.`;
-  else if (held != null && held >= 0.2) h = `Every packet waits about ${ms(held)}. All ${count(n)} connections hold anyway.`;
-  else h = `${count(n)} devices on a clean link, every connection steady`;
+  else if (f.devices && n < f.devices) h = `${count(n)} of ${count(f.devices)} devices are connected right now`;
+  else if (f.rec > 0) h = `${count(n)} devices are connected, after ${count(f.rec)} connection${f.rec === 1 ? " was" : "s were"} rebuilt in the last 15 minutes`;
+  else if (loss >= 0.01) h = `${count(n)} devices are losing ${loss >= 0.02 ? `${Math.round(loss * 100)}%` : pct(loss)} of their packets. No connection has been rebuilt in 15 minutes.`;
+  else if (held != null && held >= 0.2) h = `The typical packet waits ${ms(held)}. All ${count(n)} connections hold anyway.`;
+  else h = `${count(n)} devices connected, losing ${loss > 0 ? `only ${pct(loss)} of their packets` : "no packets"}`;
   d3.select("#headline").text(h);
   d3.select("#alerts").attr("hidden", s.alerts.length ? null : true)
     .selectAll("p").data(s.alerts.length ? ["Something is broken beyond the packet loss:", ...s.alerts] : []).join("p").text((d) => d);
@@ -632,8 +637,9 @@ function writeStory(s) {
   if (f.on && f.devices) {
     t = `${n === f.devices ? `All ${count(n)}` : `${count(n)} of the ${count(f.devices)}`} devices are connected right now. `;
     if (s.obs.pps.to_server) t += `Over the last minute the proxy dropped ${pctObs(lossUp)} of the packets headed to the server and ${pctObs(lossDown)} of those headed back. `;
-    t += "QUIC numbers every packet and acknowledges what arrives, so each lost one is noticed and its contents are sent again. The connection itself carries on. ";
-    t += f.rec === 0 ? "No device has had to reconnect in the last 15 minutes." : `${count(f.rec)} connection${f.rec === 1 ? " was" : "s were"} rebuilt in the last 15 minutes.`;
+    if (n < f.devices) t += "A device counts as disconnected once it knows its connection is gone. If the server vanishes without a word, QUIC takes up to 45 seconds to give up, and then the device dials again. ";
+    else t += "QUIC numbers every packet and acknowledges what arrives, so each lost one is noticed, and whatever a stream was carrying is sent again. The connection itself carries on. ";
+    t += f.rec === 0 ? (n < f.devices ? "" : "No device has had to reconnect in the last 15 minutes.") : `${count(f.rec)} connection${f.rec === 1 ? " was" : "s were"} rebuilt in the last 15 minutes.`;
   }
   d3.select("#prose-fleet").text(t);
 
@@ -644,8 +650,10 @@ function writeStory(s) {
     nt = `The proxy drops packets at random, ${lat || jit ? `holds each one for ${ms(lat)} plus a random extra of up to ${ms(jit)}, ` : ""}duplicates and reorders a few, and ${capBw ? `limits each device to ${rate(capBw)}` : "puts no limit on bandwidth"}. `;
     nt += "It reports what it actually did, so the settings can be checked against the traffic of all the devices at once.";
     const p50 = s.obs.p50.to_server;
-    const busy = capBw && p50 != null && p50 > lat + jit / 2 + 0.008;
+    // 15% covers the error of a percentile read from histogram buckets.
+    const busy = capBw && p50 != null && p50 > (lat + jit / 2) * 1.15 + 0.005;
     if (busy) nt += ` Packets wait longer than the settings alone suggest, ${ms(p50)} at the median toward the server, because they queue behind each other at the bandwidth limit.`;
+    if (s.overflow) nt += ` The proxy itself was overloaded and lost ${count(s.overflow)} more packets in the last minute, on top of the profile.`;
   } else if (s.profile) {
     nt = "The proxy is not reporting its settings, so only what it did is shown.";
   }
@@ -787,7 +795,7 @@ function renderFleet(s) {
     if (nSites) t.append("tspan").attr("class", "muted").attr("font-weight", 400).text(`  in ${nSites} site${nSites === 1 ? "" : "s"} of ${size}`);
   });
   d3.select("#fl-rec").text(on ? (f.rec ? `${count(f.rec)} reconnect${f.rec === 1 ? "" : "s"} in the last 15 minutes` : "No reconnects in the last 15 minutes") : "");
-  d3.select("#fl-rtt").text(on && f.rtt50 != null ? `Round trip ${ms(f.rtt50)} at the median, ${ms(f.rtt95)} for the slowest 5%` : "");
+  d3.select("#fl-rtt").text(on && f.rtt50 != null ? `Round trip ${ms(f.rtt50)} at the median, ${ms(f.rtt95)} or more for the slowest 5%` : "");
 
   // the proxy
   const c = s.cfg.to_server;
@@ -938,13 +946,13 @@ const BLOCKS = [
   { key: "delay", name: "Delay added", note: "Band: the base delay plus up to the full jitter. Dots: median and 95th percentile measured.", kind: "range",
     cfg: (s, d) => [s.cfg[d].latency_seconds, (s.cfg[d].latency_seconds ?? 0) + (s.cfg[d].jitter_seconds ?? 0)],
     obs: (s, d) => [s.obs.p50[d], s.obs.p95[d]], fmt: ms, floor: 0.05 },
-  { key: "dup", name: "Packets duplicated", note: "Copies are discarded by the receiver.", kind: "point",
+  { key: "dup", name: "Packets duplicated", note: "Share of the packets not dropped. The receiver discards the copies.", kind: "point",
     cfg: (s, d) => s.cfg[d].duplicate_ratio, obs: (s, d) => s.obs.dup[d], fmt: pct, floor: 0.01 },
-  { key: "reorder", name: "Packets reordered", note: "Held back briefly, then released out of turn.", kind: "point",
+  { key: "reorder", name: "Packets held to reorder", note: "Held back briefly so the next packet can overtake. On a quiet link none may come in time.", kind: "point",
     cfg: (s, d) => s.cfg[d].reorder_ratio, obs: (s, d) => s.obs.reorder[d], fmt: pct, floor: 0.01 },
-  { key: "bw", name: "Bandwidth per device", note: "Bar: the fleet’s traffic divided by its devices. Tick: the limit on each device.", kind: "cap",
+  { key: "bw", name: "Bandwidth per device", note: "Bar: the fleet’s traffic divided by its connected devices. Tick: the limit on each device.", kind: "cap",
     cfg: (s, d) => s.cfg[d].bandwidth_bytes_per_second,
-    obs: (s, d) => (s.obs.bps[d] != null && s.sessions ? s.obs.bps[d] / s.sessions : null), fmt: rate, floor: 1000 },
+    obs: (s, d) => (s.obs.bps[d] != null && s.fleet.connected ? s.obs.bps[d] / s.fleet.connected : null), fmt: rate, floor: 1000 },
 ];
 
 const dbRoot = d3.select("#db");
@@ -1128,11 +1136,11 @@ function renderPolls(s) {
   const fails = Math.round(f.fails.poll ?? 0);
   const loss = Math.max(s.obs.drop.to_server ?? 0, s.obs.drop.to_client ?? 0);
   t = `In the last minute the fleet made ${count(total)} state polls, ${fails ? `and ${count(fails)} failed` : "and every one was answered"}. `;
-  if (rtt2 != null) t += `A poll is two HTTP/3 requests, so it takes at least two round trips: about ${ms(rtt2)} on this network. `;
+  if (rtt2 != null) t += `A poll is two HTTP/3 requests, so it takes at least two round trips: about ${ms(rtt2)} for the typical device. `;
   t += `The median poll took ${dur(f.poll50)}. `;
   t += loss >= 0.01
-    ? `The slowest 1% took ${dur(f.poll99)} or more. Those are mostly polls that lost a packet and waited for QUIC to notice and send it again.`
-    : `With nothing being dropped, the slowest 1% still finished within ${dur(f.poll99)}.`;
+    ? `The slowest 1% took ${dur(f.poll99)} or more. A poll that loses a packet waits for QUIC to notice and send it again, and one that overlaps an upload shares the connection with it.`
+    : `With ${loss > 0 ? "almost nothing" : "nothing"} being dropped, 99% finished within ${dur(f.poll99)}.`;
   d3.select("#prose-polls").text(t);
 }
 
@@ -1183,13 +1191,13 @@ function renderPubsub(s) {
     t = "Telemetry rides WebTransport datagrams, which QUIC sends once and never again. ";
     if (Math.max(lu, ld) >= 0.005) {
       t += `A reading has to survive the trip to the server and the copy back to the device, so with ${pctObs(lu)} lost on the way up and ${pctObs(ld)} on the way down, ${pctObs(expected)} should arrive. ${pctObs(tel.share)} did. `;
-      t += `Commands ride streams, which QUIC resends until they arrive: ${cmd.share >= 0.995 ? "all of them came back" : `${pctObs(cmd.share)} came back`}`;
+      t += `Commands ride streams, which QUIC resends until they arrive: ${cmd.share >= 0.995 ? "practically all of them came back" : `${pctObs(cmd.share)} came back`}`;
       t += cmd.lat95 != null && tel.lat95 != null
         ? `. The cost is waiting: 95% of commands arrived within ${dur(cmd.lat95)}, against ${dur(tel.lat95)} for the telemetry that made it. `
         : ". ";
-      t += "A datagram never waits, and may never arrive. A stream always arrives, and sometimes waits.";
+      t += "A datagram never waits, and may never arrive. A stream arrives as long as its connection lasts, and sometimes waits.";
     } else {
-      t += "Commands ride streams, which QUIC resends until they arrive. With nothing being dropped right now, both arrive in full. Swap in a lossy profile to see them part ways.";
+      t += `Commands ride streams, which QUIC resends until they arrive. With ${lu || ld ? "almost nothing" : "nothing"} being dropped right now, ${pctObs(tel.share)} of the telemetry and ${pctObs(cmd.share)} of the commands came back. Swap in a lossy profile to see them part ways.`;
     }
   }
   d3.select("#prose-ps").text(t);
@@ -1305,7 +1313,7 @@ function renderWs(s) {
   d3.select("#ws-cmd").text(perSec(w.commands, "commands"));
   d3.select("#ws-cmd-n").text(`answered in ${msf(w.lat.cmd)}, median`);
 
-  const causes = { churn: "cut on purpose to test recovery", reboot: "reboots ordered by the hub", server_closed: "closed by the hub", error: "after an error" };
+  const causes = { churn: "cut on purpose to test recovery", reboot: "reboots ordered by the hub", server_closed: "closed by the hub", connection_lost: "after the connection broke" };
   const recs = Object.entries(w.rec).map(([k, v]) => [k, Math.round(v ?? 0)]).filter(([, v]) => v > 0);
   const recTotal = d3.sum(recs, ([, v]) => v);
   d3.select("#ws-rec").text(w.on ? `${recTotal ? count(recTotal) : "No"} reconnect${recTotal === 1 ? "" : "s"} in the last 5 minutes` : "");

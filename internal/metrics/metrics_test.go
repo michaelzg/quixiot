@@ -77,3 +77,23 @@ func TestNewClientLabelsEverySeriesWithItsTransport(t *testing.T) {
 		t.Error("empty transport should mean quic")
 	}
 }
+
+// Percentiles are interpolated inside a bucket, so the buckets that hold a
+// profile's delays and the servers' handler times must be narrow.
+func TestServerAndProxyBucketsAreNarrow(t *testing.T) {
+	for name, tc := range map[string]struct {
+		buckets []float64
+		ratio   float64
+	}{
+		"proxy delay": {delayBuckets, 1.11},
+		"handler":     {handlerBuckets, 1.30},
+		"websocket":   {wsLatencyBuckets, 1.25},
+	} {
+		for i := 1; i < len(tc.buckets); i++ {
+			if r := tc.buckets[i] / tc.buckets[i-1]; r > tc.ratio {
+				t.Errorf("%s: bucket %d is x%.2f wide, want <= x%.2f", name, i, r, tc.ratio)
+				break
+			}
+		}
+	}
+}

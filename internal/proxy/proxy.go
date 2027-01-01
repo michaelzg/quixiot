@@ -210,6 +210,9 @@ func (p *Proxy) Serve(ctx context.Context) error {
 				return nil
 			}
 			if errors.Is(err, errSessionQueueFull) {
+				if p.metrics != nil {
+					p.metrics.QueueFull.WithLabelValues("to_server").Inc()
+				}
 				p.logger.Warn("drop client packet for overloaded session", "client", key.String(), "error", err)
 				continue
 			}

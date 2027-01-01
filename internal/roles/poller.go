@@ -2,6 +2,7 @@ package roles
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -38,9 +39,8 @@ func (p Poller) Run(ctx context.Context) error {
 		return fmt.Errorf("poller: interval must be positive")
 	}
 
-	log := p.logger()
 	if err := p.PollOnce(ctx); err != nil {
-		log.Error("poll failed", "error", err)
+		p.failed(ctx, err)
 	}
 
 	ticker := time.NewTicker(p.Interval)
@@ -52,13 +52,24 @@ func (p Poller) Run(ctx context.Context) error {
 			return nil
 		case <-ticker.C:
 			if err := p.PollOnce(ctx); err != nil {
-				log.Error("poll failed", "error", err)
-				if p.Metrics != nil && ctx.Err() == nil {
-					p.Metrics.Failures.WithLabelValues("poll").Inc()
-				}
+				p.failed(ctx, err)
 			}
 		}
 	}
+}
+
+func (p Poller) failed(ctx context.Context, err error) {
+	p.logger().Error("poll failed", "error", err)
+	if p.Metrics != nil && isFailure(ctx, err) {
+		p.Metrics.Failures.WithLabelValues("poll").Inc()
+	}
+}
+
+// isFailure reports whether err counts as a failed request. A request the
+// caller cancelled does not; one cut off by a dead connection does, even when
+// the device's session is already being torn down around it.
+func isFailure(ctx context.Context, err error) bool {
+	return ctx.Err() == nil || !errors.Is(err, context.Canceled)
 }
 
 func (p Poller) PollOnce(ctx context.Context) error {

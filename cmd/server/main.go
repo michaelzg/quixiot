@@ -95,7 +95,8 @@ func run(args []string) error {
 	logMaxBytes := fs.Int64("log-max-bytes", def.LogMaxBytes, "max bytes per log file when --log-file is set")
 	logMaxFiles := fs.Int("log-max-files", def.LogMaxFiles, "max retained log files including the active file")
 
-	genCerts := fs.Bool("gen-certs", false, "generate local CA + server leaf into --cert-dir and exit")
+	genCerts := fs.Bool("gen-certs", false, "create the local CA + server leaf in --cert-dir if missing or invalid, and exit")
+	forceCerts := fs.Bool("force-certs", false, "with --gen-certs: replace existing certs with a new CA + leaf")
 	certDir := fs.String("cert-dir", "var/certs", "output directory for --gen-certs")
 	validFor := fs.Duration("cert-valid-for", 365*24*time.Hour, "server leaf validity (CA gets 10x, capped 10y)")
 	sans := fs.String("sans", "127.0.0.1,localhost,::1", "comma-separated SANs for --gen-certs")
@@ -157,9 +158,20 @@ func run(args []string) error {
 
 	if *genCerts {
 		sanList := splitSANs(*sans)
-		paths, err := tlsutil.GenerateLocal(*certDir, sanList, *validFor)
+		var paths tlsutil.Paths
+		var err error
+		generated := true
+		if *forceCerts {
+			paths, err = tlsutil.GenerateLocal(*certDir, sanList, *validFor)
+		} else {
+			paths, generated, err = tlsutil.EnsureLocal(*certDir, sanList, *validFor)
+		}
 		if err != nil {
 			return err
+		}
+		if !generated {
+			log.Info("kept existing certs", "dir", *certDir, "ca", paths.CA, "server", paths.Server)
+			return nil
 		}
 		log.Info("generated certs",
 			"dir", *certDir,

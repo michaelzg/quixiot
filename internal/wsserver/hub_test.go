@@ -176,6 +176,20 @@ func TestWelcomeCarriesCertificateIdentity(t *testing.T) {
 	eventually(t, "two active sessions", func() bool { return ts.hub.Active() == 2 })
 }
 
+// A restarted fleet numbers readings from 1 again; gaps after that must still
+// be counted rather than hidden behind the old, higher sequence.
+func TestTelemetryGapsCountedAfterFleetRestart(t *testing.T) {
+	h := New(quiet())
+	defer h.Close()
+	s := &session{id: "client00001", ctx: context.Background(), send: make(chan outbound, 16)}
+	for _, id := range []uint64{1, 2, 3, 100, 1, 2, 5} { // gaps: 96, then 2
+		h.onTelemetry(s, wsproto.Message{Type: wsproto.TypeTelemetry, ID: id})
+	}
+	if got := h.Stats().TelemetryGaps; got != 98 {
+		t.Fatalf("gaps = %d, want 98", got)
+	}
+}
+
 func TestTelemetryIsAckedAndGapsCounted(t *testing.T) {
 	ts := startServer(t, quiet())
 	conn, _ := ts.dial(t, 1)
